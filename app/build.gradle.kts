@@ -46,8 +46,8 @@ android {
         applicationId = "org.talkingeye.nvda"
         minSdk = 26 
         targetSdk = 36  
-        versionCode = 6
-        versionName = "1.0beta1"
+        versionCode = 7
+        versionName = "1.0beta2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

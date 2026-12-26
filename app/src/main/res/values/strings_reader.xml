@@ -208,4 +208,11 @@ Author: %5$s</string>
     <string name="bottom_bar_overview">Recent apps</string>
     <string name="bottom_bar_notifications">Notifications</string>
     <string name="bottom_bar_quick_settings">Quick settings</string>
+    <string name="ring_mode_actions">Actions</string>
+    <string name="actions_available">Actions available, swipe up or down</string>
+    <string name="action_expand">Expand</string>
+    <string name="action_collapse">Collapse</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_seek_forward">Seek forward</string>
+    <string name="action_seek_backward">Seek backward</string>
 </resources>

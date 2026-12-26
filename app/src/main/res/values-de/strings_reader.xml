@@ -181,4 +181,11 @@
     <string name="bottom_bar_overview">Letzte Apps</string>
     <string name="bottom_bar_notifications">Benachrichtigungen</string>
     <string name="bottom_bar_quick_settings">Schnelleinstellungen</string>
+    <string name="ring_mode_actions">Aktionen</string>
+    <string name="actions_available">Aktionen verfügbar, nach oben oder unten wischen</string>
+    <string name="action_expand">Erweitern</string>
+    <string name="action_collapse">Reduzieren</string>
+    <string name="action_dismiss">Schließen</string>
+    <string name="action_seek_forward">Vorspulen</string>
+    <string name="action_seek_backward">Zurückspulen</string>
 </resources>

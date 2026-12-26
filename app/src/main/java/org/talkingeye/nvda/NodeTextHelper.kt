@@ -202,7 +202,39 @@ internal object NodeTextHelper {
             if (label != null && (parts.isEmpty() || parts.last() != label)) {
                 parts.add(label)
             }
-            gather(child, parts, depth + 1, budget, maxDepth, maxNodes, includeActionable, includeInvisible, isActionable)
+            // A description stands for everything inside. Only another description can add to it,
+            // such as the number of unread messages beside the name of a chat.
+            val outer = child.contentDescription?.toString()
+            if (outer.isNullOrBlank()) {
+                gather(child, parts, depth + 1, budget, maxDepth, maxNodes, includeActionable, includeInvisible, isActionable)
+            } else {
+                gatherDescriptions(child, outer, parts, depth + 1, budget, maxDepth, maxNodes, isActionable)
+            }
+        }
+    }
+
+    private fun gatherDescriptions(
+        node: AccessibilityNodeInfo,
+        outer: String,
+        parts: MutableList<String>,
+        depth: Int,
+        budget: IntArray,
+        maxDepth: Int,
+        maxNodes: Int,
+        isActionable: (AccessibilityNodeInfo) -> Boolean,
+    ) {
+        if (depth >= maxDepth) return
+        for (index in 0 until node.childCount) {
+            if (budget[0]++ >= maxNodes) return
+            val child = try {
+                node.getChild(index)
+            } catch (_: Throwable) {
+                null
+            } ?: continue
+            if (!child.isVisibleToUser || isActionable(child)) continue
+            val text = child.contentDescription?.toString()?.trim()
+            if (!text.isNullOrEmpty() && !outer.contains(text)) parts.add(text)
+            gatherDescriptions(child, outer, parts, depth + 1, budget, maxDepth, maxNodes, isActionable)
         }
     }
 

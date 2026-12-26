@@ -28,6 +28,14 @@ The Kotlin application, the accessibility service, the audio output, the add-on 
 plumbing, and the compatibility layer are written for this port and distributed under the same
 GPL v2 terms as the NVDA-derived code they work with.
 
+TalkOver (Android screen reader)
+--------------------------------
+Licence: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). TalkOver is itself derived
+from Google's TalkBack.
+What ships: no code or files of it. The rules in FocusRules.kt (which elements a swipe stops at, their
+order around a list, and rows whose controls are offered as actions) were rewritten in Kotlin after its
+FlickReadingOrder and CollapsedControlRow.
+
 Redistribution
 --------------
 Redistribution and modification of this work stay under the same licences: GPL v2 for the

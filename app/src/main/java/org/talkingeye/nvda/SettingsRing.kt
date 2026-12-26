@@ -8,6 +8,8 @@ import org.json.JSONObject
 internal interface ReadingCallbacks {
     fun canAdjustFocus(): Boolean
     fun adjustFocus(increase: Boolean)
+    fun hasActions(): Boolean
+    fun stepAction(forward: Boolean)
     fun moveObject(forward: Boolean)
     fun moveGranularity(unit: String, forward: Boolean)
     fun moveHeading(forward: Boolean)
@@ -42,6 +44,7 @@ internal class SettingsRing(
         val elements = NvdaOptions.list("virtualBuffers.browseModeTouchNavigationElements")
         for (item in ALL_SETTINGS) {
             if (item == MODE_ADJUST && !reading.canAdjustFocus()) continue
+            if (item == MODE_ACTIONS && !reading.hasActions()) continue
             if (NvdaOptions.loaded && item == "headings" && WebElement.HEADING.id !in elements) continue
             if (NvdaOptions.loaded && item == "links" && WebElement.LINK.id !in elements) continue
             list.add(item)
@@ -68,10 +71,13 @@ internal class SettingsRing(
             MODE_DEFAULT -> {
                 if (reading.canAdjustFocus()) {
                     reading.adjustFocus(increase = !forward)
+                } else if (reading.hasActions()) {
+                    reading.stepAction(forward)
                 } else {
                     reading.moveObject(forward)
                 }
             }
+            MODE_ACTIONS -> reading.stepAction(forward)
             MODE_ADJUST -> {
                 if (reading.canAdjustFocus()) {
                     reading.adjustFocus(increase = !forward)
@@ -102,6 +108,7 @@ internal class SettingsRing(
         if (currentId == MODE_ADJUST && !reading.canAdjustFocus()) {
             currentId = MODE_DEFAULT
         }
+        if (currentId == MODE_ACTIONS && !reading.hasActions()) currentId = MODE_DEFAULT
         return currentId
     }
 
@@ -231,6 +238,7 @@ internal class SettingsRing(
         when (name) {
             MODE_DEFAULT -> R.string.ring_mode_default
             MODE_ADJUST -> R.string.ring_mode_adjust
+            MODE_ACTIONS -> R.string.ring_mode_actions
             "characters" -> R.string.ring_unit_characters
             "words" -> R.string.ring_unit_words
             "lines" -> R.string.ring_unit_lines
@@ -269,10 +277,12 @@ internal class SettingsRing(
         private const val WEB_PREFIX = "web:"
         private const val MODE_DEFAULT = "default"
         private const val MODE_ADJUST = "adjust"
+        private const val MODE_ACTIONS = "actions"
 
         private val NAVIGATION_MODES = setOf(
             MODE_DEFAULT,
             MODE_ADJUST,
+            MODE_ACTIONS,
             "characters",
             "words",
             "lines",
@@ -288,6 +298,7 @@ internal class SettingsRing(
         private val ALL_SETTINGS = listOf(
             MODE_DEFAULT,
             MODE_ADJUST,
+            MODE_ACTIONS,
             "characters",
             "words",
             "lines",

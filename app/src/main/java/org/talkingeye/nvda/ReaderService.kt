@@ -392,6 +392,8 @@ class ReaderService : AccessibilityService() {
             speak = { text -> say(text) },
             reading = object : ReadingCallbacks {
                 override fun canAdjustFocus(): Boolean = this@ReaderService.canAdjustFocus()
+                override fun hasActions(): Boolean = focusActions().isNotEmpty()
+                override fun stepAction(forward: Boolean) = this@ReaderService.stepAction(forward)
                 override fun adjustFocus(increase: Boolean) = this@ReaderService.adjustFocus(increase)
                 override fun moveObject(forward: Boolean) = this@ReaderService.moveFocus(forward)
                 override fun moveGranularity(unit: String, forward: Boolean) =
@@ -513,8 +515,9 @@ class ReaderService : AccessibilityService() {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Android turns a double tap into a click on the phone. While another computer is
-            // controlled, it is for that computer.
-            flags = if (remoteControl) {
+            // controlled, it is for that computer. A chosen action and a row that is read together
+            // with its buttons need it as well.
+            flags = if (remoteControl || ownDoubleTap) {
                 flags or AccessibilityServiceInfo.FLAG_SERVICE_HANDLES_DOUBLE_TAP
             } else {
                 flags and AccessibilityServiceInfo.FLAG_SERVICE_HANDLES_DOUBLE_TAP.inv()
@@ -1001,6 +1004,8 @@ class ReaderService : AccessibilityService() {
         if (!isSelfOrAncestorAccessibilityFocusedFast(node)) return
         val focusTarget = currentFocused() ?: node
         if (focusTarget.isEditable) return
+        // A voice message counts while it plays; reading that out would drown the message.
+        if (focusTarget.childCount > 0 && FocusRules.isCollapsed(live(focusTarget))) return
         val newText = describeNode(focusTarget)
         if (newText.isBlank()) return
         val now = SystemClock.elapsedRealtime()
@@ -1057,7 +1062,12 @@ class ReaderService : AccessibilityService() {
         val to = event.toIndex
         val count = event.itemCount
         val hasIndexedRange = count > 0 && from >= 0 && to >= from
+        val sameRange = hasIndexedRange && event.windowId == lastScrollTrackWindowId &&
+            from == lastScrollTrackFrom && to == lastScrollTrackTo
         val scrolledForward = inferScrollDirection(event, from, to)
+        // A list that only lays itself out anew reports that as well, such as a chat several times a
+        // second while a voice message plays.
+        if (sameRange && scrolledForward == null) return
 
         val sig = "${event.windowId}:${event.className}:$from:$to:$count:$scrolledForward"
         if (!hasIndexedRange && scrolledForward == null) return
@@ -1341,14 +1351,19 @@ class ReaderService : AccessibilityService() {
         if (forceSpeak) say(spoken) else speak(spoken)
     }
 
+    /** The element that took the focus last. */
+    private var landedFocus: AccessibilityNodeInfo? = null
+
     private fun onFocusLanded(event: AccessibilityEvent) {
         val node = sourceOf(event) ?: return
+        landedFocus = node
 
         if (shouldSilenceStatusBarItem(node)) {
             Log.i(TAG, "event accessibilityFocused [" + classNameOf(node) + "] -> status bar, silent")
             return
         }
 
+        navHandler?.post { updateDoubleTap(node) }
         if (consumePreSpoken(node)) {
             DiagnosticLog.detailed("a11yFocus (pre-spoken) " + nodeDiag(node))
             return
@@ -1494,7 +1509,7 @@ class ReaderService : AccessibilityService() {
             return true
         }
         Log.i(TAG, "gesture id=" + gestureId)
-        if (remoteControl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if ((remoteControl || ownDoubleTap) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             when (gestureId) {
                 GESTURE_DOUBLE_TAP -> return dispatchGestureCommand("PERFORM_CLICK")
                 GESTURE_DOUBLE_TAP_AND_HOLD -> return dispatchGestureCommand("PERFORM_LONG_CLICK")
@@ -1616,7 +1631,7 @@ class ReaderService : AccessibilityService() {
             "MAGNIFIER_PAN_DOWN" -> panMagnifier(0, 1)
             "PREVIOUS" -> moveFocus(false)
             "NEXT" -> moveFocus(true)
-            "PERFORM_CLICK" -> performOnFocus(AccessibilityNodeInfo.ACTION_CLICK)
+            "PERFORM_CLICK" -> clickFocus()
             "PERFORM_LONG_CLICK" -> performOnFocus(AccessibilityNodeInfo.ACTION_LONG_CLICK)
             "PERFORM_DOUBLE_CLICK" -> {
                 performOnFocus(AccessibilityNodeInfo.ACTION_CLICK)
@@ -1789,6 +1804,82 @@ class ReaderService : AccessibilityService() {
         }
         DiagnosticLog.detailed("performOnFocus action=$action done=$done ${nodeDiag(node)}")
         if (!done) say(NO_ELEMENT)
+    }
+
+    // --- Actions of the focused element ----------------------------------------------------
+
+    private var chosenAction: NodeAction? = null
+    private var chosenFor: AccessibilityNodeInfo? = null
+
+    /** Whether a double tap comes to NVDA instead of being turned into a click by Android. */
+    @Volatile
+    private var ownDoubleTap = false
+
+    /** The window in which it was already said that there are actions. */
+    private var actionsHintWindow = -1
+
+    private fun focusActions(): List<NodeAction> = currentFocused()?.let { NodeActions.of(live(it), ::str) }.orEmpty()
+
+    private fun stepAction(forward: Boolean) {
+        val node = currentFocused()
+        val actions = node?.let { NodeActions.of(live(it), ::str) }.orEmpty()
+        if (node == null || actions.isEmpty()) {
+            say(NO_ELEMENT)
+            return
+        }
+        val at = if (node == chosenFor) actions.indexOfFirst { it.label == chosenAction?.label } else -1
+        val next = when {
+            at < 0 -> if (forward) 0 else actions.lastIndex
+            else -> (at + (if (forward) 1 else -1) + actions.size) % actions.size
+        }
+        chosenAction = actions[next]
+        chosenFor = node
+        updateDoubleTap(node)
+        say(actions[next].label + SEPARATOR + localizedFormat(R.string.reader_list_position, next + 1, actions.size))
+    }
+
+    /** A double tap: the chosen action, the button a row speaks for, or a plain click. */
+    private fun clickFocus() {
+        val node = currentFocused()
+        val action = chosenAction?.takeIf { node != null && node == chosenFor }
+        if (node != null && action != null) {
+            chosenAction = null
+            chosenFor = null
+            updateDoubleTap(node)
+            val done = try { action.node.performAction(action.id) } catch (_: Throwable) { false }
+            DiagnosticLog.detailed("chosen action id=${action.id} done=$done")
+            if (!done) say(UNAVAILABLE)
+            return
+        }
+        val control = node?.let { rowControl(it) }
+        if (control != null && control.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+        performOnFocus(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    /** The button to press for a row that cannot be clicked itself. */
+    private fun rowControl(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isClickable || node.childCount == 0) return null
+        val row = live(node)
+        return if (FocusRules.isCollapsed(row)) (FocusRules.primaryControl(row) as LiveNode?)?.info else null
+    }
+
+    private fun updateDoubleTap(node: AccessibilityNodeInfo) {
+        if (node != chosenFor) {
+            chosenAction = null
+            chosenFor = null
+        }
+        val wanted = chosenAction != null || rowControl(node) != null
+        if (wanted == ownDoubleTap) return
+        ownDoubleTap = wanted
+        requestInteractiveWindows()
+    }
+
+    /** Said for the first element of a window that has actions, not for every row again. */
+    private fun actionsHint(node: AccessibilityNodeInfo): String? {
+        if (node.windowId == actionsHintWindow || WebContext.chromeRole(node) != null) return null
+        if (NodeActions.of(live(node), ::str).isEmpty()) return null
+        actionsHintWindow = node.windowId
+        return str(R.string.actions_available)
     }
 
     private fun focusItem(index: Int) {
@@ -2625,8 +2716,12 @@ class ReaderService : AccessibilityService() {
 
     private fun isHeadingNode(node: AccessibilityNodeInfo): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.isHeading) return true
-        val parent = node.parent
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && parent != null && parent.isHeading
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        if (node.parent?.isHeading == true) return true
+        // A row that starts with a heading, such as the first message of a day.
+        return !node.isScrollable && (0 until minOf(node.childCount, 4)).any { index ->
+            try { node.getChild(index)?.isHeading == true } catch (_: Throwable) { false }
+        }
     }
 
     // --- What NVDA's settings add to an element -------------------------------------------
@@ -2677,8 +2772,8 @@ class ReaderService : AccessibilityService() {
         val before = ArrayList<String>()
         if (web) before.addAll(webContext.enter(node)) else webContext.reset()
         if (NvdaOptions.bool("presentation.reportMultiSelect")) multiSelectText(node)?.let(before::add)
-        if (before.isEmpty() || label.isBlank()) return label
-        return (before + label).joinToString(SEPARATOR)
+        if (label.isBlank()) return label
+        return (before + label + listOfNotNull(actionsHint(node))).joinToString(SEPARATOR)
     }
 
     private var lastMultiSelect: AccessibilityNodeInfo? = null
@@ -3511,16 +3606,8 @@ class ReaderService : AccessibilityService() {
         container: AccessibilityNodeInfo,
         filterBounds: Boolean = true,
     ): List<AccessibilityNodeInfo> {
-        val raw = ArrayList<AccessibilityNodeInfo>()
-        val budget = intArrayOf(0)
+        val raw = FocusRules.stopsInside(live(container)).map { (it as LiveNode).info }
         val containerBounds = Rect().also { container.getBoundsInScreen(it) }
-        val insideActionable = isActionable(container)
-        for (index in 0 until container.childCount) {
-            if (budget[0] >= MAX_NODES) break
-            val child = try { container.getChild(index) } catch (_: Throwable) { null } ?: continue
-            budget[0]++
-            collect(child, raw, insideActionable, 1, budget)
-        }
         if (!filterBounds || containerBounds.isEmpty) return raw
         val itemRect = Rect()
         val intersection = Rect()
@@ -3574,7 +3661,7 @@ class ReaderService : AccessibilityService() {
             val root = window.root ?: continue
             matchedWindows++
             val budget = intArrayOf(0)
-            collect(root, items, false, 0, budget)
+            FocusRules.stops(live(root), budget).mapTo(items) { (it as LiveNode).info }
             visited += budget[0]
         }
         if (band == 1 && cacheKey.isNotEmpty()) {
@@ -3624,6 +3711,7 @@ class ReaderService : AccessibilityService() {
         if (bandLabel == "app") {
             rememberWindowFocus(target)
         }
+        landedFocus = target
         if (moved && label.isNotBlank()) recordPreSpoken(target)
         val elapsed = SystemClock.elapsedRealtime() - started
         Log.i(TAG, "move forward=" + forward + " [" + classNameOf(target) + "] -> " + label + " focus=" + moved)
@@ -3749,7 +3837,7 @@ class ReaderService : AccessibilityService() {
         // Check innermost-to-outermost scrollable ancestors before leaving any scrollable list.
         val scrollers = findScrollableAncestors(current)
         for (scroller in scrollers) {
-            val leavesScroller = nextCandidate == null || !isDescendantOf(nextCandidate, scroller)
+            val leavesScroller = nextCandidate == null || nextCandidate == scroller || !isDescendantOf(nextCandidate, scroller)
             if (leavesScroller && canAutoScrollDirection(scroller, forward)) {
                 if (beginAutoScrollForMove(scroller, current, forward, started)) return
             }
@@ -3959,7 +4047,14 @@ class ReaderService : AccessibilityService() {
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
             if (focused != null) return focused
         }
-        return null
+        // The quick settings do not find it from their root: ask the whole system, then the element
+        // that got the focus last.
+        return try {
+            findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                ?: landedFocus?.takeIf { it.refresh() && it.isAccessibilityFocused }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun collectItems(windows: List<AccessibilityWindowInfo> = orderedWindows()): List<AccessibilityNodeInfo> {
@@ -3972,7 +4067,7 @@ class ReaderService : AccessibilityService() {
             if (!includeStatus && isStatusBarWindow(window)) continue
             val root = window.root ?: continue
             val windowBudget = intArrayOf(0)
-            collect(root, items, false, 0, windowBudget)
+            FocusRules.stops(live(root), windowBudget).mapTo(items) { (it as LiveNode).info }
             totalVisited += windowBudget[0]
         }
         DiagnosticLog.detailed(
@@ -3981,38 +4076,12 @@ class ReaderService : AccessibilityService() {
         return items
     }
 
-    private fun collect(
-        node: AccessibilityNodeInfo,
-        out: MutableList<AccessibilityNodeInfo>,
-        insideActionable: Boolean,
-        depth: Int,
-        budget: IntArray
-    ) {
-        if (depth >= MAX_SEARCH_DEPTH) return
-        if (!node.isVisibleToUser) return
-        if (shouldSilenceStatusBarItem(node)) return
-
-        val actionable = isActionable(node)
-        if (actionable) {
-            out.add(node)
-        } else if (!insideActionable && ownLabel(node) != null && !WebContext.isBullet(node)) {
-            out.add(node)
-        }
-        // A button speaks the texts inside it. A web page or a scrolling area can take the focus
-        // as well, but its texts are items of their own.
-        val covers = actionable && !node.isScrollable && !NodeTextHelper.isWebViewClassName(node.className)
-
-        for (index in 0 until node.childCount) {
-            if (budget[0] >= MAX_NODES) return
-            val child = try {
-                node.getChild(index)
-            } catch (t: Throwable) {
-                null
-            } ?: continue
-            budget[0]++
-            collect(child, out, insideActionable || covers, depth + 1, budget)
-        }
+    private val nodeSource = object : LiveNode.Source {
+        override fun isActionable(node: AccessibilityNodeInfo) = this@ReaderService.isActionable(node)
+        override fun isSilenced(node: AccessibilityNodeInfo) = shouldSilenceStatusBarItem(node)
     }
+
+    private fun live(node: AccessibilityNodeInfo) = LiveNode(node, nodeSource)
 
     private fun findScrollContainer(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var ancestor: AccessibilityNodeInfo? = node
@@ -4606,8 +4675,9 @@ class ReaderService : AccessibilityService() {
      */
     private fun findFocusTarget(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val inSystemBar = isSystemBarItem(node)
+        if (!inSystemBar) return (FocusRules.target(live(node)) as LiveNode?)?.info
         if (isActionable(node)) {
-            if (inSystemBar && isCompositeSystemBarContainer(node)) {
+            if (isCompositeSystemBarContainer(node)) {
                 return findFirstUsefulDescendant(node, 0)
             }
             return node
@@ -4617,7 +4687,7 @@ class ReaderService : AccessibilityService() {
         var climbed = 0
         while (ancestor != null && climbed < MAX_CLIMB) {
             if (ancestor.isScrollable) break
-            if ((inSystemBar || isSystemBarItem(ancestor)) && isCompositeSystemBarContainer(ancestor)) break
+            if (isCompositeSystemBarContainer(ancestor)) break
             if (isActionable(ancestor)) return ancestor
             ancestor = ancestor.parent
             climbed++
@@ -4627,9 +4697,6 @@ class ReaderService : AccessibilityService() {
         if (!node.isScrollable && node.childCount in 1..6) {
             val childTarget = findFirstUsefulDescendant(node, 0)
             if (childTarget != null) return childTarget
-            if (!inSystemBar && !isWindowSpanningContainer(node) && countSpokenBranches(node) <= 2 && descendantText(node) != null) {
-                return node
-            }
         }
         return null
     }
@@ -4933,7 +5000,7 @@ class ReaderService : AccessibilityService() {
             node.isCheckable ||
             node.isEditable ||
             node.rangeInfo != null ||
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && (node.isScreenReaderFocusable || (node.isHeading && ownLabel(node) != null))) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.isScreenReaderFocusable) ||
             (node.isFocusable && !node.isScrollable && (ownLabel(node) != null || (node.childCount > 0 && descendantText(node) != null)))
 
     private fun roleOf(node: AccessibilityNodeInfo): String? {
@@ -4960,6 +5027,8 @@ class ReaderService : AccessibilityService() {
             }
         }
         if (node.rangeInfo != null) return str(R.string.reader_role_slider)
+        // The app's own word for it, such as "Tab".
+        node.extras?.getCharSequence(EXTRA_ROLE_DESCRIPTION)?.toString()?.trim()?.ifEmpty { null }?.let { return it }
         val name = node.className?.toString()
         if (name != null) {
             when {

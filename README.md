@@ -35,6 +35,10 @@ What works
 ----------
 - A complete touch screen reader: touch exploration, focus that follows the finger, and gestures it
   does not use are passed through to the system instead of being swallowed.
+- Lists read as in TalkOver: a chat or a message is one stop with all its texts, and what stands above
+  or below a list is read before or after it. So is a video on YouTube, whose buttons become actions. Swipe up or down goes through what else can be done
+  with the focused element, such as archiving a chat or playing a voice message faster, and a double
+  tap does it. A double tap on a voice message plays it.
 - An action bar at the bottom edge, as in TalkOver: put a finger on the middle of the bottom edge,
   pull it up, and Cancel, Back, Home, Recent apps, Notifications and Quick settings are spoken one
   after the other; lifting the finger runs the last one spoken. On the lock screen it offers only

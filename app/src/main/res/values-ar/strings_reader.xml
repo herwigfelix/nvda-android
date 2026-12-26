@@ -232,4 +232,11 @@
     <string name="bottom_bar_overview">التطبيقات الأخيرة</string>
     <string name="bottom_bar_notifications">الإشعارات</string>
     <string name="bottom_bar_quick_settings">الإعدادات السريعة</string>
+    <string name="ring_mode_actions">الإجراءات</string>
+    <string name="actions_available">تتوفر إجراءات، اسحب إلى الأعلى أو الأسفل</string>
+    <string name="action_expand">توسيع</string>
+    <string name="action_collapse">طي</string>
+    <string name="action_dismiss">إغلاق</string>
+    <string name="action_seek_forward">تقديم</string>
+    <string name="action_seek_backward">ترجيع</string>
 </resources>
