@@ -37,13 +37,8 @@ class UpdateActivity : Activity() {
         super.onCreate(savedInstanceState)
         open?.get()?.finish()
         open = WeakReference(this)
-        texts = try {
-            JSONObject(Python.getInstance().getModule("android_update").callAttr("texts").toString())
-        } catch (problem: Throwable) {
-            DiagnosticLog.add("update texts: $problem")
-            JSONObject()
-        }
-        start(intent)
+        // Android brings the window back after NVDA was restarted, but what it was about is over.
+        if (savedInstanceState != null) finish() else start(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -66,6 +61,14 @@ class UpdateActivity : Activity() {
     }
 
     private fun start(intent: Intent) {
+        texts = try {
+            JSONObject(Python.getInstance().getModule("android_update").callAttr("texts").toString())
+        } catch (problem: Throwable) {
+            // NVDA has not finished starting. Without its words there is nothing to show.
+            DiagnosticLog.add("update window: $problem")
+            finish()
+            return
+        }
         when (intent.getStringExtra(MODE)) {
             AVAILABLE -> showResult(
                 AppRelease(
