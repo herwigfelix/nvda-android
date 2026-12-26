@@ -1,14 +1,16 @@
-NVDA for Android — a port of NVDA to Android (unfinished)
-====================================================
+NVDA for Android (beta)
+=======================
 (Arabic version: README.ar.md)
 
-What this is, in two lines: a screen reader for Android, built by putting NVDA 2026.3.2 inside an
-embedded Python and replacing everything Windows-specific with an Android equivalent. It works and
-it is usable, and it is not finished.
+NVDA for Android brings the NVDA screen reader to your phone. It runs NVDA 2026.3.2 itself, inside an
+embedded Python, and replaces the Windows parts with Android ones. You can already use it every day,
+and it is still growing.
 
-This is a fork of https://github.com/amirudinebrelle/nvda-android, which did the port. It adds, among
-other things, the action bar at the bottom edge, German, most of NVDA's settings, and updates. It is
-not made or endorsed by NV Access; please do not report its problems to them.
+This is a fork of https://github.com/amirudinebrelle/nvda-android. Many thanks for the original port,
+which made all of this possible. The fork adds, among other things, the action bar at the bottom edge,
+a German interface, most of NVDA's settings, and automatic updates.
+
+NVDA for Android is not made or endorsed by NV Access, so please report problems here and not to them.
 
 Installing and updating
 -----------------------
@@ -19,33 +21,18 @@ and before it installs one. The NVDA menu has "Check for update" under Help, and
 in the General settings. Only the list of releases is fetched from GitHub; nothing about you is sent.
 Android asks once whether NVDA may install apps.
 
-Status you must know before you build it
-----------------------------------------
-- This is an unfinished port. What is here is what one person was able to port.
-- It has only ever been built and run on two Galaxy A14 phones, on Android 13 and Android 15.
-  Nobody has built it anywhere else. The first build on your machine may need small fixes in the
-  native library paths and the Gradle settings, and that is expected, not your mistake.
-- No one is obliged to answer an issue, fix a bug or accept a change.
+Good to know
+------------
+- This is a beta. Please keep a second screen reader installed, just in case.
+- It has been used on two Galaxy A14 phones and a Pixel 9 Pro. If you try it on another phone, we would
+  love to hear how it goes.
+- Braille and math are still missing. The full list is below.
+- Bug reports, ideas and pull requests are welcome at
+  https://github.com/herwigfelix/nvda-android/issues. For a bug, the phone, the Android version and what
+  you did help most. This is a spare-time project, so an answer may take a while.
 
-How to build it
----------------
-Open the project in Android Studio or in on-device Android tooling, then build the app module.
-Toolchain it was written against: AGP 9.3.1, Gradle 9.6.1, Kotlin 2.3.21, Chaquopy 17.2.0 with
-Python 3.13, compileSdk 36, minSdk 26, and the arm64-v8a architecture only. No NDK and no CMake are
-needed: the eSpeak NG library is already in app/src/main/jniLibs/arm64-v8a and its data is already
-in app/src/main/assets/espeak-ng-data.
-There is no signing key here. A release build needs your own, described in a release.properties file
-(storeFile, storePassword, keyAlias, keyPassword) that stays out of git.
-  ./build-release.sh            runs the unit tests and puts a signed APK in releases/
-  ./build-release.sh --debug    the same with the debug APK
-Set NVDA_BUILD_ROOT to a folder on another disk to keep Gradle's cache and the intermediate files,
-several gigabytes, off this one.
-To publish a version, raise versionCode and versionName in app/build.gradle.kts and push a tag "v" plus
-the versionName. .github/workflows/release.yml builds, signs and publishes it.
-After installing, enable the app as a screen reader in the phone's accessibility settings.
-
-What works today
-----------------
+What works
+----------
 - A complete touch screen reader: touch exploration, focus that follows the finger, and gestures it
   does not use are passed through to the system instead of being swallowed.
 - An action bar at the bottom edge, as in TalkOver: put a finger on the middle of the bottom edge,
@@ -82,11 +69,11 @@ What works today
   device, and moving NVDA to one side.
 - Remote Access with the protocol of NVDA's own, in both directions. A server with a certificate of
   its own is used only after its fingerprint was accepted.
-- A log file inside the app's private storage, and an explicit «تصدير السجل» item that copies it to
-  the Download folder when the user asks for it.
+- A log file inside the app's private storage, and an "Export log" item in the NVDA menu that copies it
+  to the Download folder when you ask for it.
 
-What does not work, and is not here
------------------------------------
+What is still missing
+---------------------
 - Braille. There is no display transport and no braille output path.
 - Reading math. It needs MathCAT, which is not part of this port.
 - What Android does not tell a screen reader: pages, line numbers, line spacing, styles, comments
@@ -103,6 +90,22 @@ What does not work, and is not here
 - On Android 13 and older, TalkBack's back-and-forth two-direction gestures cannot be recognised,
   because Android only gives an app the raw touch stream from Android 14 onwards.
 
+Building it yourself
+--------------------
+Open the project in Android Studio or in on-device Android tooling, then build the app module.
+It is built with AGP 9.3.1, Gradle 9.6.1, Kotlin 2.3.21, Chaquopy 17.2.0 with
+Python 3.13, compileSdk 36, minSdk 26, for arm64-v8a and x86_64. You need no NDK and no CMake: the
+eSpeak NG library is already in app/src/main/jniLibs and its data in app/src/main/assets/espeak-ng-data.
+A release build is signed with your own key, described in a release.properties file
+(storeFile, storePassword, keyAlias, keyPassword) that stays out of git.
+  ./build-release.sh            runs the unit tests and puts a signed APK in releases/
+  ./build-release.sh --debug    the same with the debug APK
+Set NVDA_BUILD_ROOT to a folder on another disk to keep Gradle's cache and the intermediate files,
+several gigabytes, off this one.
+To publish a version, raise versionCode and versionName in app/build.gradle.kts and push a tag "v" plus
+the versionName. .github/workflows/release.yml builds, signs and publishes it.
+After installing, enable the app as a screen reader in the phone's accessibility settings.
+
 Licences
 --------
 - The code taken from NVDA is under the GNU GPL version 2, with NV Access and its authors credited.
@@ -113,7 +116,7 @@ Licences
 - Full texts and the notice are in LICENCES/: GPL-2.0.txt, GPL-3.0.txt, COPYING.APACHE.txt and
   NOTICE.txt. Redistribution and modification stay under the same licences.
 
-If you continue this work
--------------------------
-Take it, change it, publish it. Keep the licences and the notice with it, and say plainly what is
-finished and what is not, because the next blind user deserves to know before installing it.
+Building on this work
+---------------------
+You are welcome to take it, change it and publish it. Please keep the licences and the notice with it,
+and say what is finished and what is not, so that the next blind user knows before installing it.
