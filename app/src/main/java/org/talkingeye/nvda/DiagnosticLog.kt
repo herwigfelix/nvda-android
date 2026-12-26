@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
@@ -27,6 +28,7 @@ object DiagnosticLog {
     private const val MAX_LOGCAT_LINES = 1500
     private const val MAX_LOGCAT_LINE_CHARS = 600
     private const val CRASH_HISTORY_FILE = "crash_history.txt"
+    private const val TRACE_TAG = "NvdaSpeech"
     private const val PREFS_FILE = "diagnostics"
     private const val KEY_LOG_LEVEL = "log_level_v2"
 
@@ -319,13 +321,22 @@ object DiagnosticLog {
             if (!source.exists()) {
                 loc.getString(R.string.log_empty)
             } else {
-                val header = "# Talking Eye log (level: ${currentLevel.key}). May contain opened app/file names and error details.\n" +
+                val header = "# NVDA log (level: ${currentLevel.key}). May contain opened app/file names and error details.\n" +
                     "# Does not contain sensitive read text, passwords, or keystrokes.\n"
                 writeDownloadsText(context, LOG_FILE, header + source.readText())
             }
         } catch (problem: Throwable) {
             loc.getString(R.string.log_export_failed)
         }
+    }
+
+    /**
+     * What is spoken and played, for tests over adb: `setprop log.tag.NvdaSpeech DEBUG`. It goes to
+     * logcat only, never into the log that users export.
+     */
+    @JvmStatic
+    fun trace(text: String) {
+        if (Log.isLoggable(TRACE_TAG, Log.DEBUG)) Log.d(TRACE_TAG, text)
     }
 
     @JvmStatic

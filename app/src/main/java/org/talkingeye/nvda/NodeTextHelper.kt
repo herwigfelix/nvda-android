@@ -2,6 +2,8 @@ package org.talkingeye.nvda
 
 import android.graphics.Rect
 import android.os.Build
+import android.text.Spanned
+import android.text.style.ClickableSpan
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
@@ -20,6 +22,27 @@ internal object NodeTextHelper {
     fun isWebViewClassName(className: CharSequence?): Boolean {
         val raw = className?.toString() ?: return false
         return WEBVIEW_CLASS_HINTS.any { raw.contains(it, ignoreCase = false) }
+    }
+
+    private const val EXTRA_CHROME_ROLE = "AccessibilityNodeInfo.chromeRole"
+
+    /**
+     * Whether an element is a link. Android has no property for it, so this asks the two places
+     * that know: the role Chrome and every WebView put in the extras, and the clickable spans of a
+     * text. A text with links in the middle of it counts only when one span covers all of it, or a
+     * whole paragraph would be called a link.
+     */
+    fun isLink(node: AccessibilityNodeInfo): Boolean {
+        val role = try {
+            node.extras?.getCharSequence(EXTRA_CHROME_ROLE)?.toString()
+        } catch (_: Throwable) {
+            null
+        }
+        if (role != null) return role == "link"
+        val text = node.text as? Spanned ?: return false
+        return text.isNotEmpty() && text.getSpans(0, text.length, ClickableSpan::class.java).any {
+            text.getSpanStart(it) == 0 && text.getSpanEnd(it) == text.length
+        }
     }
 
     fun firstNonBlank(vararg candidates: String?): String? {

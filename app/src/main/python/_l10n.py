@@ -19,13 +19,21 @@ def current_language():
 		return "en"
 
 
+def _base_language():
+	return current_language().split("_")[0].split("-")[0].lower()
+
+
 def is_arabic():
 	"""True when the active UI language is Arabic."""
-	return current_language().split("_")[0].split("-")[0].lower() == "ar"
+	return _base_language() == "ar"
 
 
 def tr(en, ar):
-	"""Translate via active NVDA gettext catalog when available, with EN/AR fallback."""
+	"""Translate via the active NVDA gettext catalog when it has the text.
+
+	What it does not have comes from this port: Arabic from the caller, German from _l10n_de,
+	and English for every other language.
+	"""
 	try:
 		import builtins
 
@@ -36,6 +44,11 @@ def tr(en, ar):
 				return translated
 	except Exception:
 		pass
-	if is_arabic():
+	language = _base_language()
+	if language == "ar":
 		return ar
+	if language == "de":
+		import _l10n_de
+
+		return _l10n_de.STRINGS.get(en, en)
 	return en

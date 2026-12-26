@@ -9,6 +9,9 @@
 -keep class org.talkingeye.nvda.ReaderBridge { *; }
 -keep class org.talkingeye.nvda.ReaderService { *; }
 -keep class org.talkingeye.nvda.WaveEffects { *; }
+-keep class org.talkingeye.nvda.NvdaOptions { *; }
+-keep class org.talkingeye.nvda.Updater { *; }
+-keep class org.talkingeye.nvda.AudioRouting { *; }
 -keep class org.talkingeye.nvda.GesturePrefs { *; }
 -keep class org.talkingeye.nvda.ocr.OcrController { *; }
 -keep class ai.onnxruntime.** { *; }

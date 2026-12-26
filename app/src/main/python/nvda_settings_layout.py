@@ -155,6 +155,7 @@ TOUCH_CONTROLS = [
 	("scrollAnnounceMode", "combo", "Scroll announcement", "scrollAnnounceMode", True),
 	("announceDynamicChanges", "check", "Announce dynamic text changes on focus", "announceDynamicChanges", True),
 	("singleTapNavBar", "check", "Single-tap activation on navigation bar", "singleTapNavBar", True),
+	("bottomActionBar", "check", "Bottom edge action bar", "bottomActionBar", True),
 	("keyboardTypingMode", "combo", "On-screen keyboard typing", "keyboardTypingMode", True),
 	("passwordEchoStyle", "combo", "Password typing echo", "passwordEchoStyle", True),
 ]

@@ -197,4 +197,15 @@ Author: %5$s</string>
     <string name="reader_charging">charging</string>
     <string name="tree_inspect_saved">UI tree saved to log (%1$d nodes across %2$d windows)</string>
     <string name="tree_inspect_busy">UI tree inspection already running</string>
+
+    <string name="reader_role_link">link</string>
+    <string name="reader_no_link">No link</string>
+    <string name="ring_unit_links">Links</string>
+
+    <string name="bottom_bar_cancel">Cancel</string>
+    <string name="bottom_bar_back">Back</string>
+    <string name="bottom_bar_home">Home</string>
+    <string name="bottom_bar_overview">Recent apps</string>
+    <string name="bottom_bar_notifications">Notifications</string>
+    <string name="bottom_bar_quick_settings">Quick settings</string>
 </resources>

@@ -46,14 +46,18 @@ internal object LocaleHelper {
         return if (parsed.language.isNullOrBlank()) Locale.ENGLISH else parsed
     }
 
-    fun isArabic(context: Context): Boolean {
+    fun isArabic(context: Context): Boolean = isLanguage(context, "ar")
+
+    fun isGerman(context: Context): Boolean = isLanguage(context, "de")
+
+    private fun isLanguage(context: Context, language: String): Boolean {
         val appLocales = AppCompatDelegate.getApplicationLocales()
         val active = if (!appLocales.isEmpty) {
             appLocales[0]
         } else {
             toLocale(context)
         }
-        return (active?.language ?: "").equals("ar", ignoreCase = true)
+        return (active?.language ?: "").equals(language, ignoreCase = true)
     }
 
     fun applyLanguage(context: Context, nvdaLang: String) {

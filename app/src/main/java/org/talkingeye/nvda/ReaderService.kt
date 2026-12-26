@@ -16,6 +16,9 @@ import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import androidx.annotation.RequiresApi
+import android.view.WindowManager
+import android.accessibilityservice.AccessibilityGestureEvent
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -25,6 +28,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
@@ -57,7 +61,55 @@ class ReaderService : AccessibilityService() {
     private var gestures: GestureEngine? = null
     private var ring: SettingsRing? = null
     private var screenCurtain: ScreenCurtain? = null
+    private var bottomBar: BottomActionBar? = null
+
+    /** The bottom bar's strip: gesture detection stays off there for as long as it is shown. */
+    @Volatile
+    private var bottomStrip: Rect? = null
+    private val speechHistory = SpeechHistory()
     private var ocrController: OcrController? = null
+    private var magnifier: Magnifier? = null
+
+    // The next two belong to the event thread.
+    private val webContext = WebContext()
+    private val progressBars = ProgressBars()
+
+    /** The web element that was reached last, or null outside of web pages. */
+    @Volatile
+    private var webFocus: AccessibilityNodeInfo? = null
+
+    /** NVDA's focus mode: keys go to the web page instead of being commands. */
+    @Volatile
+    private var webFocusMode = false
+
+    /** What the review cursor has to follow next; see [reviewAnchorJson]. */
+    @Volatile
+    private var reviewAnchor = ReviewAnchor(0, null, "", -1)
+
+    private class ReviewAnchor(val seq: Int, val node: AccessibilityNodeInfo?, val text: String, val offset: Int)
+
+    /** The elements behind the last [reviewContentJson], in the same order. */
+    @Volatile
+    private var reviewNodes: List<AccessibilityNodeInfo> = emptyList()
+
+    @Volatile
+    private var sayAllNodes: List<AccessibilityNodeInfo> = emptyList()
+
+    /** The page say all has been started for, so that a page is read once. */
+    private var readPage = ""
+
+    /** The window and the page for which [webFocusMode] was last set by itself. */
+    @Volatile
+    private var webModeWindow = -1
+    private var webModePage = ""
+
+    /** When the page check now waiting was first asked for, or 0. */
+    @Volatile
+    private var pageCheckSince = 0L
+
+    /** How Android draws its focus frame when NVDA leaves it alone: width and colour. */
+    private var systemFocusFrame: Pair<Int, Int>? = null
+
     private val logicalGranularity = LogicalGranularityStepper()
 
     @Volatile
@@ -164,6 +216,11 @@ class ReaderService : AccessibilityService() {
     @Volatile
     private var slowScrollActive = false
 
+    private var gestureInLowerHalf = false
+
+    /** Counts up whenever a scroll to the top or bottom has to end; each one knows its own number. */
+    private val edgeScrollToken = java.util.concurrent.atomic.AtomicInteger()
+
     @Volatile
     private var slowScrollForward = true
 
@@ -233,6 +290,7 @@ class ReaderService : AccessibilityService() {
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     mainHandler.postDelayed({ announceScreenWakeStatus() }, 150L)
+                    applyBottomStripRegion()
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     screenUnlocked = true
@@ -305,8 +363,11 @@ class ReaderService : AccessibilityService() {
             "serviceConnected unlocked=${DeviceStorage.isUserUnlocked(this)} sdk=${Build.VERSION.SDK_INT} rtl=${resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL}",
         )
 
+        AudioRouting.attach(this)
+        magnifier = Magnifier(this)
         val controller = SpeechController(this)
         speech = controller
+        AudioRouting.engineSpeaking = { controller.isSpeaking() }
         SpeechBridge.attach(controller)
         // attach() is what creates the speech engine. The callback is empty on purpose: the reader
         // must not announce that it started, but it still has to start the engine.
@@ -336,7 +397,12 @@ class ReaderService : AccessibilityService() {
                 override fun moveGranularity(unit: String, forward: Boolean) =
                     this@ReaderService.moveGranularity(unit, forward)
                 override fun moveHeading(forward: Boolean) = this@ReaderService.moveHeading(forward)
+                override fun moveLink(forward: Boolean) = this@ReaderService.moveLink(forward)
                 override fun moveControl(forward: Boolean) = this@ReaderService.moveControl(forward)
+                override fun isInWebPage(): Boolean = findWebAnchor() != null
+                override fun moveWebElement(element: WebElement, forward: Boolean) {
+                    this@ReaderService.moveWebElement(element, forward)
+                }
                 override fun moveContainer(forward: Boolean) = this@ReaderService.moveContainer(forward)
                 override fun cycleWindow(forward: Boolean) = this@ReaderService.cycleWindow(forward)
             },
@@ -353,6 +419,7 @@ class ReaderService : AccessibilityService() {
             curtain.onLockStateChanged(isDeviceLocked())
             curtain.setEnabled(GesturePrefs.screenCurtain(this))
         }
+        startBottomBar()
         ocrController?.close()
         ocrController = OcrController(this).also { ctrl ->
             if (DeviceStorage.isUserUnlocked(this)) ctrl.warmCatalogAsync()
@@ -367,6 +434,15 @@ class ReaderService : AccessibilityService() {
         }
     }
 
+    /** Not during the start, and again later for a phone that stays on. */
+    private val updateCheckRunnable = object : Runnable {
+        override fun run() {
+            AddonStore.checkForUpdates(this@ReaderService) { phrase -> utterQueued(NvdaOptions.phrase(phrase)) }
+            val again = Updater.automatic(this@ReaderService)
+            mainHandler.postDelayed(this, if (again) UPDATE_CHECK_RETRY_MS else UPDATE_CHECK_REPEAT_MS)
+        }
+    }
+
     private fun startPythonIfReady() {
         if (pythonBootTriggered) return
         if (!DeviceStorage.ensurePythonStarted(this)) return
@@ -375,6 +451,7 @@ class ReaderService : AccessibilityService() {
             try {
                 Python.getInstance().getModule("reader").callAttr("start")
                 DiagnosticLog.info("python reader.start() completed")
+                mainHandler.postDelayed(updateCheckRunnable, UPDATE_CHECK_DELAY_MS)
             } catch (t: Throwable) {
                 pythonBootTriggered = false
                 Log.e(TAG, "python start failed", t)
@@ -394,6 +471,7 @@ class ReaderService : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         screenCurtain?.updateSize()
+        bottomBar?.onConfigurationChanged()
         val rtl = newConfig.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
         val loc = newConfig.locales.get(0)?.toLanguageTag() ?: "?"
         DiagnosticLog.info("configChanged rtl=$rtl locale=$loc")
@@ -433,6 +511,17 @@ class ReaderService : AccessibilityService() {
                 flags and AccessibilityServiceInfo.FLAG_REQUEST_2_FINGER_PASSTHROUGH.inv()
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android turns a double tap into a click on the phone. While another computer is
+            // controlled, it is for that computer.
+            flags = if (remoteControl) {
+                flags or AccessibilityServiceInfo.FLAG_SERVICE_HANDLES_DOUBLE_TAP
+            } else {
+                flags and AccessibilityServiceInfo.FLAG_SERVICE_HANDLES_DOUBLE_TAP.inv()
+            }
+        }
+        // Only then do the keys of a connected keyboard come to onKeyEvent.
+        flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         info.flags = flags
         serviceInfo = info
         DiagnosticLog.detailed(
@@ -484,6 +573,7 @@ class ReaderService : AccessibilityService() {
             } else {
                 globalTreeVersion++
             }
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) schedulePrefetch(PREFETCH_SETTLE_MS)
         }
         if (
             type == AccessibilityEvent.TYPE_VIEW_CLICKED ||
@@ -497,10 +587,23 @@ class ReaderService : AccessibilityService() {
             stopSlowScroll(announce = true)
         }
         when (type) {
-            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> touchExploringActive = false
+            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> {
+                edgeScrollToken.incrementAndGet()
+                touchExploringActive = false
+                bottomBar?.onTouchInteractionStart()
+                // The finger needs about 90 ms for a swipe. Use them.
+                AudioKeepAlive.touch()
+                schedulePrefetch(0L)
+            }
             AccessibilityEvent.TYPE_TOUCH_EXPLORATION_GESTURE_START -> touchExploringActive = true
             AccessibilityEvent.TYPE_TOUCH_EXPLORATION_GESTURE_END,
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_END -> touchExploringActive = false
+        }
+        if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) {
+            bottomBar?.onTouchInteractionEnd()
+            // Android forgets the region whenever it rebuilds its touch explorer and says nothing
+            // about it, so it is set again after every touch. It is one cheap one-way call.
+            applyBottomStripRegion()
         }
 
         if (DiagnosticLog.isDetailedEnabled()) {
@@ -515,6 +618,21 @@ class ReaderService : AccessibilityService() {
             DiagnosticLog.detailed(
                 "a11yEvent type=$name pkg=${e.packageName ?: "?"} win=${e.windowId} cls=${e.className ?: "?"}$extra age=${ageMs}ms",
             )
+        }
+
+        if (
+            (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) &&
+            (hasKeyboard() || NvdaOptions.bool("virtualBuffers.autoSayAllOnPageLoad"))
+        ) {
+            navHandler?.let { handler ->
+                // Wait until the page has settled, but not forever: some never stop changing.
+                val now = SystemClock.elapsedRealtime()
+                if (pageCheckSince == 0L) pageCheckSince = now
+                if (now - pageCheckSince < PAGE_SETTLE_MAX_MS) {
+                    handler.removeCallbacks(pageCheckRunnable)
+                    handler.postDelayed(pageCheckRunnable, PAGE_SETTLE_MS)
+                }
+            }
         }
 
         if (type !in HANDLED_TYPES) {
@@ -532,6 +650,16 @@ class ReaderService : AccessibilityService() {
         }
 
         eventQueue?.offer(e)
+    }
+
+    /**
+     * Collect the items of the screen before a gesture asks for them. [collectBandItems] keeps
+     * them until the screen changes, so this costs nothing when they are still good.
+     */
+    private fun schedulePrefetch(delayMs: Long) {
+        val handler = navHandler ?: return
+        handler.removeCallbacks(prefetchRunnable)
+        handler.postDelayed(prefetchRunnable, delayMs)
     }
 
     private fun recordPreSpoken(node: AccessibilityNodeInfo, nowMs: Long = SystemClock.elapsedRealtime()) {
@@ -577,6 +705,7 @@ class ReaderService : AccessibilityService() {
         } else if (pendingWin >= 0) {
             pendingEmptyAppWindowId = -1
         }
+        if (isProgressBar(event) && NvdaOptions.text(PROGRESS_MODE, "off") != "off") return true
         if (!GesturePrefs.announceDynamicChanges(this)) return false
         val src = sourceOf(event) ?: return false
         if (src.liveRegion != View.ACCESSIBILITY_LIVE_REGION_NONE) return true
@@ -641,6 +770,7 @@ class ReaderService : AccessibilityService() {
                 DiagnosticLog.detailed("viewLongClicked win=${event.windowId} cls=${event.className ?: "?"}")
             }
             AccessibilityEvent.TYPE_VIEW_SELECTED -> {
+                if (isProgressBar(event)) onProgress(event)
                 DiagnosticLog.detailed("viewSelected win=${event.windowId} cls=${event.className ?: "?"}")
             }
             AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED -> {
@@ -687,6 +817,13 @@ class ReaderService : AccessibilityService() {
      * rapid chatter while sliding within the same node, or speak when re-touched deliberately.
      */
     private fun onHover(event: AccessibilityEvent) {
+        if (bottomBar?.ownsTouch() == true) {
+            touchNavBarMayActivate = false
+            touchNavBarCandidate = null
+            touchImeKeyCandidate = null
+            DiagnosticLog.detailed("hoverEnter dropped: bottom bar owns the finger")
+            return
+        }
         val source = sourceOf(event) ?: return
 
         if (shouldSilenceStatusBarItem(source)) {
@@ -721,6 +858,10 @@ class ReaderService : AccessibilityService() {
                 touchNavBarCandidate = null
             }
         }
+        if (isMouseHover()) {
+            onMouse(target)
+            return
+        }
         touchImeKeyCandidate = findClickableImeKeyNode(target)
 
         val label = describeNode(target)
@@ -746,6 +887,7 @@ class ReaderService : AccessibilityService() {
         if (label.isNotBlank()) {
             recordPreSpoken(target)
         }
+        speakTargetImmediately(target, label, focusSucceeded = false)
 
         val focused = try {
             target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
@@ -756,7 +898,7 @@ class ReaderService : AccessibilityService() {
 
         Log.i(TAG, "event hoverEnter [" + classNameOf(target) + "] -> " + label + " focus=" + focused)
         DiagnosticLog.detailed("hoverEnter target=" + nodeDiag(target) + " focus=" + focused)
-        speakTargetImmediately(target, label, focused)
+        if (focused && label.isNotBlank()) recordPreSpoken(target)
     }
 
     /** Input/keyboard focus changed (Tab, D-pad, directional navigation). */
@@ -766,6 +908,8 @@ class ReaderService : AccessibilityService() {
             DiagnosticLog.detailed("viewFocused skipped status bar")
             return
         }
+        magnifier?.follow(Magnifier.Source.FOCUS, source)
+        updateWebFocusMode(source)
         val target = findFocusTarget(source) ?: run {
             DiagnosticLog.detailed("viewFocused dropped: " + nodeDiag(source))
             return
@@ -780,6 +924,7 @@ class ReaderService : AccessibilityService() {
             return
         }
         recordPreSpoken(target)
+        speakTargetImmediately(target, label, focusSucceeded = false)
         val moved = try {
             target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
         } catch (t: Throwable) {
@@ -787,7 +932,7 @@ class ReaderService : AccessibilityService() {
         }
         Log.i(TAG, "event focused [" + classNameOf(target) + "] -> " + label + " focus=" + moved)
         DiagnosticLog.detailed("viewFocused focus=$moved ${nodeDiag(target)}")
-        speakTargetImmediately(target, label, moved)
+        if (moved) recordPreSpoken(target)
     }
 
     private fun onTextTraversed(event: AccessibilityEvent) {
@@ -831,6 +976,7 @@ class ReaderService : AccessibilityService() {
                 }
             }
         }
+        if (isProgressBar(event)) onProgress(event)
         if (!GesturePrefs.announceDynamicChanges(this)) return
         val node = sourceOf(event) ?: return
         if (shouldSilenceStatusBarItem(node)) return
@@ -1103,7 +1249,10 @@ class ReaderService : AccessibilityService() {
 
     private fun onAnnouncementOrNotification(event: AccessibilityEvent) {
         val pkg = event.packageName?.toString()
-        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+        val isToast = event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+            event.className?.contains("Toast") == true
+        if (isToast && !NvdaOptions.bool("presentation.reportHelpBalloons", true)) return
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED && !isToast) {
             val mode = GesturePrefs.notificationSpeechMode(this)
             val locked = isDeviceLocked()
             if (!NotificationHelper.shouldSpeakNotification(mode, locked)) {
@@ -1188,7 +1337,8 @@ class ReaderService : AccessibilityService() {
         if (focusSucceeded && label.isNotBlank()) {
             recordPreSpoken(target, now)
         }
-        if (forceSpeak) say(label) else speak(label)
+        val spoken = withContext(target, label)
+        if (forceSpeak) say(spoken) else speak(spoken)
     }
 
     private fun onFocusLanded(event: AccessibilityEvent) {
@@ -1221,7 +1371,7 @@ class ReaderService : AccessibilityService() {
         rememberWindowFocus(node)
         Log.i(TAG, "event accessibilityFocused [" + classNameOf(node) + "] -> " + label)
         DiagnosticLog.detailed("a11yFocus " + nodeDiag(node))
-        speak(label)
+        speak(withContext(node, label))
     }
 
     private fun isDeviceLocked(windows: List<AccessibilityWindowInfo> = safeWindows()): Boolean = try {
@@ -1318,6 +1468,23 @@ class ReaderService : AccessibilityService() {
      * The defaults are TalkBack's own defaults, so out of the box a swipe right is previous and a
      * swipe left is next, as before.
      */
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onGesture(gestureEvent: AccessibilityGestureEvent): Boolean {
+        gestureInLowerHalf = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            gestureEvent.gestureId == GESTURE_4_FINGER_SINGLE_TAP && isInLowerHalf(gestureEvent.motionEvents)
+        return super.onGesture(gestureEvent)
+    }
+
+    /** Where the fingers touched, on average. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun isInLowerHalf(events: List<MotionEvent>): Boolean {
+        val widest = events.maxByOrNull { it.pointerCount } ?: return false
+        val y = (0 until widest.pointerCount).map { widest.getY(it) }.average()
+        val height = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds.height()
+        DiagnosticLog.detailed("four-finger tap y=${y.toInt()} of $height")
+        return y > height / 2.0
+    }
+
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onGesture(gestureId: Int): Boolean {
         DiagnosticLog.detailed("system gesture id=$gestureId")
@@ -1327,7 +1494,13 @@ class ReaderService : AccessibilityService() {
             return true
         }
         Log.i(TAG, "gesture id=" + gestureId)
-        val handled = gestures?.onSystemGesture(gestureId) ?: false
+        if (remoteControl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            when (gestureId) {
+                GESTURE_DOUBLE_TAP -> return dispatchGestureCommand("PERFORM_CLICK")
+                GESTURE_DOUBLE_TAP_AND_HOLD -> return dispatchGestureCommand("PERFORM_LONG_CLICK")
+            }
+        }
+        val handled = gestures?.onSystemGesture(gestureId, gestureInLowerHalf) ?: false
         if (!handled) {
             Log.i(TAG, "gesture id=" + gestureId + " passed to system")
             DiagnosticLog.info("system gesture id=" + gestureId + " passed to system")
@@ -1431,7 +1604,16 @@ class ReaderService : AccessibilityService() {
     }
 
     private fun runGestureAction(actionId: String) {
+        edgeScrollToken.incrementAndGet()
+        if (skimReading(actionId)) return
         when (actionId) {
+            "SCROLL_TO_TOP" -> scrollToEdge(forward = false)
+            "SCROLL_TO_BOTTOM" -> scrollToEdge(forward = true)
+            "TOGGLE_BROWSE_MODE" -> toggleBrowseMode()
+            "MAGNIFIER_PAN_LEFT" -> panMagnifier(-1, 0)
+            "MAGNIFIER_PAN_RIGHT" -> panMagnifier(1, 0)
+            "MAGNIFIER_PAN_UP" -> panMagnifier(0, -1)
+            "MAGNIFIER_PAN_DOWN" -> panMagnifier(0, 1)
             "PREVIOUS" -> moveFocus(false)
             "NEXT" -> moveFocus(true)
             "PERFORM_CLICK" -> performOnFocus(AccessibilityNodeInfo.ACTION_CLICK)
@@ -1499,6 +1681,16 @@ class ReaderService : AccessibilityService() {
             "TOGGLE_SLOW_SCROLL_FORWARD" -> toggleSlowScroll(forward = true)
             "TOGGLE_SLOW_SCROLL_BACKWARD" -> toggleSlowScroll(forward = false)
             "OPEN_NVDA_MENU" -> openNvdaMenu()
+            "MEDIA_CONTROL" -> mediaControl()
+            "ALL_APPS" ->
+                systemAction(Build.VERSION_CODES.S, GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS)
+            "LOCK_SCREEN" -> systemAction(Build.VERSION_CODES.P, GLOBAL_ACTION_LOCK_SCREEN)
+            "TAKE_SCREENSHOT" -> systemAction(Build.VERSION_CODES.P, GLOBAL_ACTION_TAKE_SCREENSHOT)
+            "POWER_DIALOG" -> systemAction(Build.VERSION_CODES.LOLLIPOP, GLOBAL_ACTION_POWER_DIALOG)
+            "SPEECH_HISTORY_PREVIOUS" -> stepSpeechHistory(back = true)
+            "SPEECH_HISTORY_NEXT" -> stepSpeechHistory(back = false)
+            "PREVIOUS_LINK" -> moveLink(false)
+            "NEXT_LINK" -> moveLink(true)
             "ENABLE_PASS_THROUGH" -> enablePassthrough()
             "TOGGLE_SCREEN_CURTAIN" -> toggleScreenCurtain()
             "OCR_CURRENT_ITEM" -> runOcr(focusedOnly = true)
@@ -1541,6 +1733,34 @@ class ReaderService : AccessibilityService() {
                 say(UNAVAILABLE)
             }
         }
+    }
+
+    private fun systemAction(minSdk: Int, action: Int) {
+        if (Build.VERSION.SDK_INT < minSdk || !performGlobalAction(action)) say(UNAVAILABLE)
+    }
+
+    /**
+     * What a headset button does: answer or end a call, otherwise play or pause. Android 12 does
+     * the whole of it; before that only the media half can be asked for.
+     */
+    private fun mediaControl() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!performGlobalAction(GLOBAL_ACTION_KEYCODE_HEADSETHOOK)) say(UNAVAILABLE)
+            return
+        }
+        val manager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            manager.dispatchMediaKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+        }
+    }
+
+    private fun stepSpeechHistory(back: Boolean) {
+        val text = if (back) speechHistory.previous() else speechHistory.next()
+        if (text == null) {
+            WaveEffects.playBoundaryTick(forward = !back)
+            return
+        }
+        utter(text, bypassRepeat = true, record = false)
     }
 
     /** NVDA's menu, opened from a gesture the same way its own command opens it. */
@@ -1610,10 +1830,18 @@ class ReaderService : AccessibilityService() {
             focusIndex >= 0 -> focusIndex
             else -> 0
         }
+        readAll(items.subList(start, items.size))
+    }
+
+    private fun readAll(nodes: List<AccessibilityNodeInfo>) {
         val pieces = ArrayList<String>()
-        for (index in start until items.size) {
-            val text = describeNode(items[index])
-            if (text.isNotBlank()) pieces.add(text)
+        val read = ArrayList<AccessibilityNodeInfo>()
+        for (node in nodes) {
+            val text = describeNode(node)
+            if (text.isNotBlank()) {
+                pieces.add(text)
+                read.add(node)
+            }
         }
         if (pieces.isEmpty()) {
             say(NO_ELEMENT)
@@ -1621,6 +1849,7 @@ class ReaderService : AccessibilityService() {
         }
         val running = sayAllThread
         if (running != null && running.isAlive) return
+        sayAllNodes = read
         val payload = org.json.JSONArray(pieces).toString()
         sayAllThread = Thread({
             try {
@@ -1637,10 +1866,15 @@ class ReaderService : AccessibilityService() {
     fun reviewContentJson(): String {
         val items = collectItems()
         val texts = ArrayList<String>(items.size)
+        val nodes = ArrayList<AccessibilityNodeInfo>(items.size)
         for (item in items) {
             val text = describeNode(item)
-            if (text.isNotBlank()) texts.add(text)
+            if (text.isNotBlank()) {
+                texts.add(text)
+                nodes.add(item)
+            }
         }
+        reviewNodes = nodes
         return org.json.JSONArray(texts).toString()
     }
 
@@ -1649,10 +1883,12 @@ class ReaderService : AccessibilityService() {
             say(NO_ELEMENT)
             return
         }
+        // NVDA's simple review mode leaves out the elements that are there for the layout only.
+        val simple = NvdaOptions.bool("reviewCursor.simpleReviewMode", true)
         val next = if (forward) {
             var child = if (current.childCount > 0) current.getChild(0) else null
             var depth = 0
-            while (child != null && !isActionable(child) && depth < MAX_CLIMB) {
+            while (simple && child != null && !isActionable(child) && depth < MAX_CLIMB) {
                 child = if (child.childCount > 0) child.getChild(0) else null
                 depth++
             }
@@ -1660,7 +1896,7 @@ class ReaderService : AccessibilityService() {
         } else {
             var parent = current.parent
             var depth = 0
-            while (parent != null && !isActionable(parent) && depth < MAX_CLIMB) {
+            while (simple && parent != null && !isActionable(parent) && depth < MAX_CLIMB) {
                 parent = parent.parent
                 depth++
             }
@@ -1780,6 +2016,127 @@ class ReaderService : AccessibilityService() {
         "SCROLL_FORWARD" -> if (container != null && isHorizontalPager(container)) "SCROLL_LEFT" else "SCROLL_UP"
         "SCROLL_BACK" -> if (container != null && isHorizontalPager(container)) "SCROLL_RIGHT" else "SCROLL_DOWN"
         else -> null
+    }
+
+    /**
+     * Scroll the list or page to its very beginning or end, then focus the first or last item.
+     * Android has no such action, so this pages until nothing moves any more. The next touch or
+     * command ends it, which is what stops it on a feed that never ends.
+     */
+    private fun scrollToEdge(forward: Boolean) {
+        stopSlowScroll(announce = false)
+        val command = if (forward) "SCROLL_UP" else "SCROLL_DOWN"
+        val candidates = scrollCandidatesFor(command)
+        val windows = orderedWindows()
+        val anchor = currentFocused(windows) ?: collectBandItems(windows, 1).firstOrNull()
+        val container = findScrollContainerFor(anchor, command, candidates, windows)
+        if (container == null) {
+            // Already there: what still scrolls the other way is the list whose end this is.
+            val opposite = if (forward) "SCROLL_DOWN" else "SCROLL_UP"
+            focusEdge(findScrollContainerFor(anchor, opposite, scrollCandidatesFor(opposite), windows), forward)
+            return
+        }
+        val run = EdgeScroll(container, forward, candidates, edgeScrollToken.get(), SystemClock.elapsedRealtime())
+        if (jumpToEdge(container, forward)) {
+            // Paging right away would break off the animation of the jump.
+            suppressScrollAnnouncementUntil = SystemClock.elapsedRealtime() + AUTO_SCROLL_SUPPRESS_MS
+            navHandler?.postDelayed({ stepEdgeScroll(run) }, EDGE_SCROLL_JUMP_MS)
+        } else {
+            stepEdgeScroll(run)
+        }
+    }
+
+    /**
+     * Lists that say how long they are and take a position get there in one go, and so do web
+     * pages, whose tree holds what is off the screen as well.
+     */
+    private fun jumpToEdge(container: AccessibilityNodeInfo, forward: Boolean): Boolean {
+        return try {
+            if (container.className?.toString() == "android.webkit.WebView") {
+                var edge = container
+                for (depth in 0 until MAX_SEARCH_DEPTH) {
+                    if (edge.childCount == 0) break
+                    edge = edge.getChild(if (forward) edge.childCount - 1 else 0) ?: break
+                }
+                val shown = edge != container &&
+                    edge.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+                DiagnosticLog.detailed("edgeScroll web jump ok=$shown")
+                return shown
+            }
+            val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id
+            val rows = container.collectionInfo?.rowCount ?: return false
+            if (rows <= 0 || container.actionList.none { it.id == action }) return false
+            val where = Bundle()
+            where.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_ROW_INT, if (forward) rows - 1 else 0)
+            where.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_COLUMN_INT, 0)
+            val ok = container.performAction(action, where)
+            DiagnosticLog.detailed("edgeScroll jump rows=$rows ok=$ok")
+            ok
+        } catch (t: Throwable) {
+            DiagnosticLog.detailed("edgeScroll jump failed: ${t.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private class EdgeScroll(
+        val container: AccessibilityNodeInfo,
+        val forward: Boolean,
+        val candidates: List<Int>,
+        val token: Int,
+        val startedAt: Long,
+    ) {
+        var steps = 0
+        var still = 0
+        var signature: List<Any?> = emptyList()
+    }
+
+    private fun stepEdgeScroll(run: EdgeScroll) {
+        if (run.token != edgeScrollToken.get()) {
+            DiagnosticLog.detailed("edgeScroll interrupted after ${run.steps} steps")
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        suppressScrollAnnouncementUntil = now + AUTO_SCROLL_SUPPRESS_MS
+        val moved = try {
+            run.container.refresh()
+            val offered = run.container.actionList.map { it.id }
+            run.candidates.firstOrNull { it in offered }?.let { run.container.performAction(it) } ?: false
+        } catch (_: Throwable) {
+            false
+        }
+        // Some views accept the action at their end as well, so what is on screen counts too. It
+        // counts less, because web pages are slow to report what a scroll has brought up.
+        val signature = collectSubtreeItems(run.container).map { nodeSignature(it) }
+        run.still = when {
+            !moved -> run.still + EDGE_SCROLL_REFUSED
+            signature == run.signature -> run.still + 1
+            else -> 0
+        }
+        run.signature = signature
+        run.steps++
+        if (run.still < EDGE_SCROLL_STILL_STEPS && now - run.startedAt < EDGE_SCROLL_MAX_MS) {
+            navHandler?.postDelayed({ stepEdgeScroll(run) }, EDGE_SCROLL_STEP_MS)
+            return
+        }
+        DiagnosticLog.add("edgeScroll forward=${run.forward} steps=${run.steps} ms=${now - run.startedAt}")
+        band1CacheKey = ""
+        focusEdge(run.container, run.forward)
+    }
+
+    /** The first or last item of [container] itself, not of the toolbars around it. */
+    private fun focusEdge(container: AccessibilityNodeInfo?, forward: Boolean) {
+        val items = container?.let { list -> collectSubtreeItems(list).filter { it != list } }.orEmpty()
+        val target = if (forward) items.lastOrNull() else items.firstOrNull()
+        if (target == null) {
+            focusItem(if (forward) -1 else 0)
+            return
+        }
+        val moved = try {
+            target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!moved) speak(describeNode(target))
     }
 
     private fun toggleSlowScroll(forward: Boolean) {
@@ -2071,11 +2428,65 @@ class ReaderService : AccessibilityService() {
         swipePassthroughActive = false
         if (passthroughArmed || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         try {
-            val empty = Region()
-            setTouchExplorationPassthroughRegion(Display.DEFAULT_DISPLAY, empty)
-            setGestureDetectionPassthroughRegion(Display.DEFAULT_DISPLAY, empty)
+            setTouchExplorationPassthroughRegion(Display.DEFAULT_DISPLAY, Region())
+            setGestureDetectionPassthroughRegion(Display.DEFAULT_DISPLAY, bottomStripRegion())
         } catch (_: Throwable) {
         }
+    }
+
+    private fun bottomStripRegion(): Region = bottomStrip?.let { Region(it) } ?: Region()
+
+    private fun applyBottomStripRegion() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (passthroughArmed || swipePassthroughActive) return
+        try {
+            setGestureDetectionPassthroughRegion(Display.DEFAULT_DISPLAY, bottomStripRegion())
+        } catch (t: Throwable) {
+            DiagnosticLog.detailed("bottom strip region failed: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun startBottomBar() {
+        bottomBar?.destroy()
+        val bar = BottomActionBar(
+            this,
+            object : BottomActionBar.Callbacks {
+                override fun isDeviceLocked(): Boolean = this@ReaderService.isDeviceLocked()
+
+                override fun onSelected(action: BottomAction, position: Int, count: Int) {
+                    WaveEffects.playStepTick(position, count)
+                    // Only the position the finger is on now is worth saying.
+                    navHandler?.removeCallbacksAndMessages(BOTTOM_BAR_TOKEN)
+                    navHandler?.postAtTime(
+                        { say(str(action.labelRes)) },
+                        BOTTOM_BAR_TOKEN,
+                        SystemClock.uptimeMillis(),
+                    )
+                }
+
+                override fun onPerform(action: BottomAction) {
+                    val commandId = action.commandId
+                    if (commandId == null) {
+                        WaveEffects.playBoundaryTick(forward = false)
+                    } else {
+                        dispatchGestureCommand(commandId)
+                    }
+                }
+
+                override fun onAborted() {
+                    WaveEffects.playBoundaryTick(forward = false)
+                }
+
+                override fun onStripChanged(bounds: Rect?) {
+                    bottomStrip = bounds
+                    applyBottomStripRegion()
+                }
+            },
+        )
+        bottomBar = bar
+        bar.setEnabled(GesturePrefs.bottomActionBar(this))
+        // Right after connecting, Android may not have built its touch explorer yet.
+        mainHandler.postDelayed({ applyBottomStripRegion() }, BOTTOM_STRIP_RETRY_MS)
     }
 
     /**
@@ -2094,6 +2505,7 @@ class ReaderService : AccessibilityService() {
             setGestureDetectionPassthroughRegion(Display.DEFAULT_DISPLAY, fullDisplay)
             passthroughArmed = true
             passthroughStarted = false
+            mainHandler.post { bottomBar?.setSuspended(true) }
             navHandler?.removeCallbacks(passthroughTimeoutRunnable)
             navHandler?.postDelayed(passthroughTimeoutRunnable, PASSTHROUGH_TIMEOUT_MS)
             Log.i(TAG, "passthrough enabled for next gesture")
@@ -2112,13 +2524,13 @@ class ReaderService : AccessibilityService() {
         navHandler?.removeCallbacks(passthroughTimeoutRunnable)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                val empty = Region()
-                setTouchExplorationPassthroughRegion(Display.DEFAULT_DISPLAY, empty)
-                setGestureDetectionPassthroughRegion(Display.DEFAULT_DISPLAY, empty)
+                setTouchExplorationPassthroughRegion(Display.DEFAULT_DISPLAY, Region())
+                setGestureDetectionPassthroughRegion(Display.DEFAULT_DISPLAY, bottomStripRegion())
             } catch (t: Throwable) {
                 Log.w(TAG, "clearPassthrough failed", t)
             }
         }
+        mainHandler.post { bottomBar?.setSuspended(false) }
         DiagnosticLog.add("passthrough cleared")
     }
 
@@ -2186,9 +2598,19 @@ class ReaderService : AccessibilityService() {
     }
 
     private fun moveHeading(forward: Boolean) {
+        if (moveWebElement(WebElement.HEADING, forward)) return
         moveMatchingItem(
             predicate = { item -> isHeadingNode(item) },
             emptyMessage = str(R.string.reader_no_heading),
+            forward = forward,
+        )
+    }
+
+    private fun moveLink(forward: Boolean) {
+        if (moveWebElement(WebElement.LINK, forward)) return
+        moveMatchingItem(
+            predicate = { item -> NodeTextHelper.isLink(item) },
+            emptyMessage = str(R.string.reader_no_link),
             forward = forward,
         )
     }
@@ -2205,6 +2627,551 @@ class ReaderService : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.isHeading) return true
         val parent = node.parent
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && parent != null && parent.isHeading
+    }
+
+    // --- What NVDA's settings add to an element -------------------------------------------
+
+    /** The settings changed. Runs on the main thread. */
+    private fun onOptionsChanged() {
+        try {
+            magnifier?.optionsChanged()
+        } catch (problem: Throwable) {
+            DiagnosticLog.add("magnifier failed: $problem")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) applyFocusFrame()
+    }
+
+    /** NVDA's highlighter: a wide frame around the navigator object, drawn by Android. */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun applyFocusFrame() {
+        val highlight = NvdaOptions.bool("vision.NVDAHighlighter.enabled")
+        if (!highlight && systemFocusFrame == null) return
+        val manager = getSystemService(AccessibilityManager::class.java) ?: return
+        val system = systemFocusFrame
+            ?: (manager.accessibilityFocusStrokeWidth to manager.accessibilityFocusColor).also { systemFocusFrame = it }
+        val width = (HIGHLIGHT_WIDTH_DP * resources.displayMetrics.density).toInt()
+        val (stroke, color) = if (highlight) width to HIGHLIGHT_COLOR else system
+        try {
+            setAccessibilityFocusAppearance(stroke, color)
+        } catch (problem: Throwable) {
+            DiagnosticLog.add("focus frame failed: $problem")
+        }
+    }
+
+    /**
+     * [node] has been reached and is about to be spoken: put what NVDA says about its surroundings
+     * in front of [label], and let everything that follows the focus do so.
+     */
+    private fun withContext(node: AccessibilityNodeInfo, label: String): String {
+        val web = WebContext.chromeRole(node) != null
+        if (web && node.windowId != webModeWindow) startWebMode(node.windowId)
+        webFocus = if (web) node else null
+        if (NvdaOptions.bool("reviewCursor.followFocus", true)) setReviewAnchor(node, "", -1)
+        magnifier?.follow(Magnifier.Source.NAVIGATOR, node)
+        if (
+            NvdaOptions.int("documentFormatting.reportSpellingErrors2") and SPELLING_SOUND != 0 &&
+            FormattedText.hasSpellingError(node.text, 0, node.text?.length ?: 0)
+        ) {
+            playNvdaWave("textError")
+        }
+        val before = ArrayList<String>()
+        if (web) before.addAll(webContext.enter(node)) else webContext.reset()
+        if (NvdaOptions.bool("presentation.reportMultiSelect")) multiSelectText(node)?.let(before::add)
+        if (before.isEmpty() || label.isBlank()) return label
+        return (before + label).joinToString(SEPARATOR)
+    }
+
+    private var lastMultiSelect: AccessibilityNodeInfo? = null
+
+    /** Said once, on entering a list in which several items can be selected. */
+    private fun multiSelectText(node: AccessibilityNodeInfo): String? {
+        var parent = try { node.parent } catch (_: Throwable) { null }
+        var climbed = 0
+        while (parent != null && climbed < MAX_CLIMB) {
+            val info = parent.collectionInfo
+            if (info != null) {
+                if (info.selectionMode != AccessibilityNodeInfo.CollectionInfo.SELECTION_MODE_MULTIPLE) break
+                val known = parent == lastMultiSelect
+                lastMultiSelect = parent
+                return if (known) null else NvdaOptions.phrase("multiSelect")
+            }
+            parent = try { parent.parent } catch (_: Throwable) { null }
+            climbed++
+        }
+        lastMultiSelect = null
+        return null
+    }
+
+    /** What NVDA's Object Presentation adds behind the state: tooltip, description, error. */
+    private fun details(node: AccessibilityNodeInfo): List<String> {
+        val out = ArrayList<String>()
+        if (NvdaOptions.bool("presentation.reportObjectDescriptions", true)) {
+            node.error?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add)
+            if (!node.text.isNullOrBlank() && !node.isShowingHintText) {
+                node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && NvdaOptions.bool("presentation.reportTooltips")) {
+            node.tooltipText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add)
+        }
+        val role = WebContext.chromeRole(node)
+        if (
+            role != null && node.isClickable && role !in WEB_CONTROLS &&
+            NvdaOptions.bool("documentFormatting.reportClickable", true)
+        ) {
+            out.add(NvdaOptions.phrase("clickable"))
+        }
+        return out
+    }
+
+    /**
+     * NVDA's guess of a position the app does not give: the place among neighbours of the same
+     * kind. Not in a scrolling list, where only the visible ones could be counted.
+     */
+    private fun guessedPositionText(node: AccessibilityNodeInfo): String? {
+        if (!NvdaOptions.bool("presentation.guessObjectPositionInformationWhenUnavailable")) return null
+        if (!isActionable(node)) return null
+        val parent = try { node.parent } catch (_: Throwable) { null } ?: return null
+        if (parent.isScrollable) return null
+        var position = 0
+        var count = 0
+        for (index in 0 until parent.childCount) {
+            val child = try { parent.getChild(index) } catch (_: Throwable) { null } ?: continue
+            if (!child.isVisibleToUser || child.className != node.className || !isActionable(child)) continue
+            count++
+            if (child == node) position = count
+        }
+        return if (position > 0 && count > 1) localizedFormat(R.string.reader_list_position, position, count) else null
+    }
+
+    private fun isProgressBar(event: AccessibilityEvent): Boolean =
+        event.className?.contains("ProgressBar") == true
+
+    private fun onProgress(event: AccessibilityEvent) {
+        val mode = NvdaOptions.text(PROGRESS_MODE, "off")
+        if (mode == "off") return
+        val node = sourceOf(event) ?: return
+        val range = node.rangeInfo ?: return
+        if (range.max <= range.min || !node.isVisibleToUser) return
+        if (
+            !NvdaOptions.bool("presentation.progressBarUpdates.reportBackgroundProgressBars") &&
+            safeWindowOf(node)?.isActive != true
+        ) {
+            return
+        }
+        val percent = ((range.current - range.min) * 100 / (range.max - range.min)).toInt().coerceIn(0, 100)
+        val report = progressBars.update("${event.windowId}:${node.hashCode()}", percent, mode)
+        report.beepHz?.let { WaveEffects.beep(it, ProgressBars.BEEP_MS, 50, 50) }
+        report.speech?.let(::utterQueued)
+    }
+
+    private fun setReviewAnchor(node: AccessibilityNodeInfo, text: String, offset: Int) {
+        reviewAnchor = ReviewAnchor(reviewAnchor.seq + 1, node, text, offset)
+    }
+
+    /** See ReaderBridge.reviewAnchor. */
+    fun reviewAnchorJson(): String {
+        val anchor = reviewAnchor
+        return org.json.JSONObject()
+            .put("seq", anchor.seq)
+            .put("index", reviewNodes.indexOfFirst { it == anchor.node })
+            .put("text", anchor.text)
+            .put("offset", anchor.offset)
+            .toString()
+    }
+
+    // --- Mouse ------------------------------------------------------------------------------
+
+    private fun isMouseHover(): Boolean =
+        !touchInteractionActive && !touchExploringActive &&
+            SystemClock.elapsedRealtime() - lastTouchEndAt > MOUSE_AFTER_TOUCH_MS &&
+            InputDevice.getDeviceIds().any { id ->
+                InputDevice.getDevice(id)?.supportsSource(InputDevice.SOURCE_MOUSE) == true
+            }
+
+    /** The mouse reached [target]. It is read, but the focus stays where it is. */
+    private fun onMouse(target: AccessibilityNodeInfo) {
+        if (!NvdaOptions.bool("mouse.enableMouseTracking", true) || target == lastHoveredNode) return
+        lastHoveredNode = target
+        val bounds = Rect().also { target.getBoundsInScreen(it) }
+        magnifier?.follow(Magnifier.Source.MOUSE, target)
+        if (NvdaOptions.bool("reviewCursor.followMouse")) setReviewAnchor(target, "", -1)
+        if (NvdaOptions.bool("mouse.audioCoordinatesOnMouseMove")) {
+            val screen = resources.displayMetrics
+            val x = (bounds.exactCenterX() / screen.widthPixels).coerceIn(0f, 1f)
+            val y = (bounds.exactCenterY() / screen.heightPixels).coerceIn(0f, 1f)
+            val hz = MOUSE_MIN_HZ + (MOUSE_MAX_HZ - MOUSE_MIN_HZ) * (1 - y)
+            WaveEffects.beep(hz, MOUSE_BEEP_MS, ((1 - x) * 100).toInt(), (x * 100).toInt())
+        }
+        val text = if (NvdaOptions.bool("mouse.reportObjectRoleOnMouseEnter") || target.isPassword) {
+            describeNode(target)
+        } else {
+            ownLabel(target) ?: descendantText(target) ?: describeNode(target)
+        }
+        speak(limit(text))
+    }
+
+    // --- Web pages --------------------------------------------------------------------------
+
+    /** Where a jump inside the web page can start: the focus, or the page on screen. */
+    private fun findWebAnchor(): AccessibilityNodeInfo? {
+        val windows = orderedWindows()
+        val focused = currentFocused(windows)
+        if (focused != null && WebContext.chromeRole(focused) != null) return focused
+        return findWebRoot(windows)
+    }
+
+    private fun findWebRoot(windows: List<AccessibilityWindowInfo>): AccessibilityNodeInfo? {
+        val active = windows.firstOrNull { it.isActive && windowBand(it) == 1 }
+        val root = try { active?.root } catch (_: Throwable) { null } ?: return null
+        val queue = ArrayDeque(listOf(root))
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_NODES) {
+            val node = queue.removeFirst()
+            visited++
+            if (node.isVisibleToUser && NodeTextHelper.isWebViewClassName(node.className) && node.childCount > 0) {
+                return node
+            }
+            for (index in 0 until node.childCount) {
+                (try { node.getChild(index) } catch (_: Throwable) { null })?.let(queue::addLast)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Let the browser look for the next element of a kind. It knows the whole page, not only the
+     * part on screen. Returns false when there is no web page.
+     */
+    private fun moveWebElement(element: WebElement, forward: Boolean): Boolean {
+        val anchor = findWebAnchor() ?: return false
+        val action = if (forward) {
+            AccessibilityNodeInfo.ACTION_NEXT_HTML_ELEMENT
+        } else {
+            AccessibilityNodeInfo.ACTION_PREVIOUS_HTML_ELEMENT
+        }
+        val args = Bundle().apply {
+            putString(AccessibilityNodeInfo.ACTION_ARGUMENT_HTML_ELEMENT_STRING, element.html)
+        }
+        val moved = try {
+            anchor.performAction(action, args)
+        } catch (_: Throwable) {
+            false
+        }
+        // The browser moves the focus itself, and that speaks.
+        if (!moved) say(NvdaOptions.phrase((if (forward) "noNext." else "noPrevious.") + element.id))
+        return true
+    }
+
+    private fun toggleBrowseMode() {
+        if (webFocus == null) say(UNAVAILABLE) else setWebFocusMode(!webFocusMode)
+    }
+
+    private fun setWebFocusMode(on: Boolean) {
+        if (webFocusMode == on) return
+        webFocusMode = on
+        if (NvdaOptions.bool("virtualBuffers.passThroughAudioIndication", true)) {
+            playNvdaWave(if (on) "focusMode" else "browseMode")
+        } else {
+            say(NvdaOptions.phrase(if (on) "focusMode" else "browseMode"))
+        }
+    }
+
+    /** With a keyboard, reaching a text field in a web page starts focus mode, leaving it ends it. */
+    private fun updateWebFocusMode(source: AccessibilityNodeInfo) {
+        if (!NvdaOptions.bool("virtualBuffers.autoPassThroughOnFocusChange", true)) return
+        if (!hasKeyboard()) return
+        if (WebContext.chromeRole(source) != null) setWebFocusMode(source.isEditable)
+    }
+
+    private fun hasKeyboard(): Boolean =
+        resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS
+
+    /** With a keyboard, browse mode is there as soon as the page is, and ends with it. */
+    private fun followWebPage(root: AccessibilityNodeInfo?) {
+        if (root == null) {
+            webFocus = null
+            return
+        }
+        // The mode belongs to the page. The focus may leave it for a moment, as when the on-screen
+        // keyboard opens, and typing goes on in focus mode.
+        val page = "${root.windowId}|${root.text ?: root.contentDescription}"
+        if (page != webModePage) {
+            webModePage = page
+            startWebMode(root.windowId)
+        }
+        if (webFocus?.windowId == root.windowId) return
+        val typing = safeWindowOf(root)?.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (typing?.isEditable == true && WebContext.chromeRole(typing) == null) return
+        webFocus = root
+    }
+
+    private fun startWebMode(windowId: Int) {
+        webModeWindow = windowId
+        webFocusMode = !NvdaOptions.bool("virtualBuffers.enableOnPageLoad", true)
+    }
+
+    private fun activateInBrowseMode() {
+        val node = currentFocused()
+        if (node?.isEditable == true) {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            setWebFocusMode(true)
+        } else {
+            performOnFocus(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+    }
+
+    /** Read a page that has just finished loading, once. */
+    private val pageCheckRunnable = Runnable {
+        pageCheckSince = 0L
+        val windows = orderedWindows()
+        val root = findWebRoot(windows)
+        followWebPage(root)
+        if (root == null || !NvdaOptions.bool("virtualBuffers.autoSayAllOnPageLoad")) return@Runnable
+        val page = "${safeWindowOf(root)?.id}|${root.text ?: root.contentDescription}"
+        if (page == readPage) return@Runnable
+        readPage = page
+        if (touchInteractionActive) return@Runnable
+        val content = collectBandItems(windows, 1).filter { WebContext.chromeRole(it) != null }
+        if (content.isNotEmpty()) readAll(content)
+    }
+
+    /**
+     * NVDA's skim reading: moving on during say all does not end it, it goes on from there.
+     * Returns true when [actionId] was used for that.
+     */
+    private fun skimReading(actionId: String): Boolean {
+        val step = when (actionId) {
+            "NEXT" -> 1
+            "PREVIOUS" -> -1
+            else -> return false
+        }
+        val running = sayAllThread
+        if (running == null || !running.isAlive) return false
+        if (!NvdaOptions.bool("keyboard.allowSkimReadingInSayAll")) return false
+        val nodes = sayAllNodes
+        val reader = Python.getInstance().getModule("reader")
+        val target = reader.callAttr("say_all_piece").toInt() + step
+        reader.callAttr("cancel_speech")
+        running.join(SKIM_WAIT_MS)
+        if (target !in nodes.indices) {
+            WaveEffects.playBoundaryTick(forward = step > 0)
+            return true
+        }
+        val rest = nodes.subList(target, nodes.size)
+        // The focus follows, so that a later command starts from what is being read.
+        recordPreSpoken(rest.first())
+        rest.first().performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        readAll(rest)
+        return true
+    }
+
+    private fun panMagnifier(horizontal: Int, vertical: Int) {
+        if (magnifier?.pan(horizontal, vertical) != true) say(UNAVAILABLE)
+    }
+
+    // --- Keyboard ---------------------------------------------------------------------------
+
+    /** Keys go to the computer controlled through Remote Access. */
+    @Volatile
+    internal var remoteControl = false
+        set(value) {
+            if (field == value) return
+            field = value
+            mainHandler.post(::requestInteractiveWindows)
+        }
+
+    private val keyboardHost = object : KeyboardInput.Host {
+        override val controlsRemote: Boolean get() = remoteControl
+
+        override fun runKeyCommand(command: String) {
+            dispatchGestureCommand(command)
+        }
+
+        override fun stopSpeech() = onInterrupt()
+
+        override fun pauseOrResumeSpeech() {
+            navHandler?.post {
+                if (EspeakAudio.idle() || !Python.isStarted()) return@post
+                try {
+                    Python.getInstance().getModule("reader").callAttr("toggle_pause")
+                } catch (problem: Throwable) {
+                    DiagnosticLog.add("pause failed: ${problem.javaClass.simpleName}")
+                }
+            }
+        }
+
+        override fun speakKeyName(name: String) {
+            navHandler?.post { say(name) }
+        }
+
+        override fun onBrowseKey(code: Int, ctrl: Boolean, shift: Boolean): Boolean {
+            val focus = webFocus ?: return false
+            // Another app has come to the front: its keys are its own.
+            if (rootInActiveWindow?.windowId != focus.windowId) return false
+            if (webFocusMode) {
+                if (code != KeyEvent.KEYCODE_ESCAPE) return false
+                navHandler?.post { setWebFocusMode(false) }
+                return true
+            }
+            val element = KeyCommands.webElements[code]
+            val action: (() -> Unit)? = when {
+                element != null && !ctrl -> ({ moveWebElement(element, forward = !shift) })
+                shift -> null
+                code == KeyEvent.KEYCODE_DPAD_DOWN && !ctrl -> ({ runNvdaCommand("NEXT") })
+                code == KeyEvent.KEYCODE_DPAD_UP && !ctrl -> ({ runNvdaCommand("PREVIOUS") })
+                code == KeyEvent.KEYCODE_DPAD_RIGHT -> ({ moveGranularity(if (ctrl) "words" else "characters", true) })
+                code == KeyEvent.KEYCODE_DPAD_LEFT -> ({ moveGranularity(if (ctrl) "words" else "characters", false) })
+                (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_SPACE) && !ctrl -> ::activateInBrowseMode
+                else -> null
+            }
+            if (action != null) {
+                navHandler?.post(action)
+                return true
+            }
+            val letter = code in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_PERIOD || code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9
+            if (ctrl || !letter || !NvdaOptions.bool("virtualBuffers.trapNonCommandGestures", true)) return false
+            WaveEffects.playBoundaryTick(forward = false)
+            return true
+        }
+
+        override fun sendRemoteKey(code: Int, pressed: Boolean) {
+            navHandler?.post {
+                Python.getInstance().getModule("android_remote").callAttr("send_key", code, pressed)
+            }
+        }
+    }
+
+    private val keyboard = KeyboardInput(keyboardHost)
+    private val remoteKeyboard = KeyboardInput(keyboardHost)
+    private var remoteMeta = 0
+
+    override fun onKeyEvent(event: KeyEvent): Boolean = try {
+        keyboard.onKeyEvent(event)
+    } catch (problem: Throwable) {
+        // A key must never get lost because something here failed.
+        DiagnosticLog.add("key failed: ${problem.javaClass.simpleName}")
+        false
+    }
+
+    /**
+     * A key from the computer that controls this phone. NVDA's commands work as on a connected
+     * keyboard. Android lets no service send other keys to an app, so those do what they mean for
+     * a screen reader user: move, activate, go back, type.
+     */
+    fun onRemoteKey(code: Int, pressed: Boolean) {
+        val modifier = when (code) {
+            KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> KeyEvent.META_SHIFT_ON
+            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> KeyEvent.META_CTRL_ON
+            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> KeyEvent.META_ALT_ON
+            else -> 0
+        }
+        remoteMeta = if (pressed) remoteMeta or modifier else remoteMeta and modifier.inv()
+        if (remoteKeyboard.onRemoteKey(code, pressed, remoteMeta) || !pressed || modifier != 0) return
+        val shift = remoteMeta and KeyEvent.META_SHIFT_ON != 0
+        if (remoteMeta and (KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON) != 0) return
+        val command = when (code) {
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN -> "NEXT"
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP -> "PREVIOUS"
+            KeyEvent.KEYCODE_TAB -> if (shift) "PREVIOUS" else "NEXT"
+            KeyEvent.KEYCODE_ENTER -> "PERFORM_CLICK"
+            KeyEvent.KEYCODE_MENU -> "PERFORM_LONG_CLICK"
+            KeyEvent.KEYCODE_ESCAPE -> "BACK"
+            KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT -> "HOME"
+            KeyEvent.KEYCODE_MOVE_HOME -> "FIRST_IN_SCREEN"
+            KeyEvent.KEYCODE_MOVE_END -> "LAST_IN_SCREEN"
+            KeyEvent.KEYCODE_PAGE_DOWN -> "SCROLL_FORWARD"
+            KeyEvent.KEYCODE_PAGE_UP -> "SCROLL_BACK"
+            else -> null
+        }
+        navHandler?.post {
+            when {
+                command != null -> runNvdaCommand(command)
+                code == KeyEvent.KEYCODE_DEL -> editFocused("", deleteBefore = 1)
+                else -> typedCharacter(code, shift)?.let { editFocused(it, deleteBefore = 0) }
+            }
+        }
+    }
+
+    private fun typedCharacter(code: Int, shift: Boolean): String? = when (code) {
+        in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ->
+            ('a' + (code - KeyEvent.KEYCODE_A)).let { if (shift) it.uppercaseChar() else it }.toString()
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ->
+            if (shift) null else ('0' + (code - KeyEvent.KEYCODE_0)).toString()
+        KeyEvent.KEYCODE_SPACE -> " "
+        KeyEvent.KEYCODE_PERIOD -> if (shift) null else "."
+        KeyEvent.KEYCODE_COMMA -> if (shift) null else ","
+        KeyEvent.KEYCODE_MINUS -> if (shift) null else "-"
+        else -> null
+    }
+
+    private fun editFocused(insert: String, deleteBefore: Int) {
+        val node = currentFocused() ?: return
+        if (!node.isEditable) {
+            if (insert == " ") performOnFocus(AccessibilityNodeInfo.ACTION_CLICK)
+            return
+        }
+        // The text of a password field is masked: putting it back would replace the password.
+        if (node.isPassword) {
+            say(UNAVAILABLE)
+            return
+        }
+        val text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+        val caret = node.textSelectionEnd.takeIf { it in 0..text.length } ?: text.length
+        val start = minOf(node.textSelectionStart.takeIf { it in 0..text.length } ?: caret, caret)
+        val from = if (start == caret) (start - deleteBefore).coerceAtLeast(0) else start
+        val end = maxOf(caret, start)
+        node.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            Bundle().apply {
+                putCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                    text.substring(0, from) + insert + text.substring(end),
+                )
+            },
+        )
+        val position = from + insert.length
+        node.performAction(
+            AccessibilityNodeInfo.ACTION_SET_SELECTION,
+            Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, position)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, position)
+            },
+        )
+    }
+
+    internal fun setClipboardText(text: String): Boolean = try {
+        val manager = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        manager.setPrimaryClip(android.content.ClipData.newPlainText(CLIP_LABEL, text))
+        true
+    } catch (problem: Throwable) {
+        DiagnosticLog.add("clipboard write failed: ${problem.javaClass.simpleName}")
+        false
+    }
+
+    /** A word was finished: a moment later the spelling checker has marked it, or not. */
+    private fun scheduleSpellingCheck(field: AccessibilityNodeInfo) {
+        if (!NvdaOptions.bool("keyboard.alertForSpellingErrors", true)) return
+        navHandler?.postDelayed(
+            {
+                if (!field.refresh()) return@postDelayed
+                val text = field.text ?: return@postDelayed
+                var end = field.textSelectionStart.coerceIn(0, text.length)
+                while (end > 0 && !text[end - 1].isLetterOrDigit()) end--
+                var start = end
+                while (start > 0 && text[start - 1].isLetterOrDigit()) start--
+                if (FormattedText.hasSpellingError(text, start, end)) playNvdaWave("textError")
+            },
+            SPELLING_DELAY_MS,
+        )
+    }
+
+    private fun playNvdaWave(name: String) {
+        try {
+            Python.getInstance().getModule("nvwave").callAttr("playWaveFile", "waves/$name.wav")
+        } catch (problem: Throwable) {
+            DiagnosticLog.add("wave $name failed: ${problem.javaClass.simpleName}")
+        }
     }
 
     private fun moveMatchingItem(
@@ -2356,7 +3323,7 @@ class ReaderService : AccessibilityService() {
             cursor.callAttr("set_content", org.json.JSONArray(labels).toString())
             if (focused != null && focused != lastCursorFocusNode) {
                 val focusIdx = visibleNodes.indexOfFirst { it == focused }
-                if (focusIdx >= 0) {
+                if (focusIdx >= 0 && NvdaOptions.bool("reviewCursor.followFocus", true)) {
                     cursor.callAttr("set_piece", focusIdx)
                 }
                 lastCursorFocusNode = focused
@@ -2620,6 +3587,14 @@ class ReaderService : AccessibilityService() {
         return items
     }
 
+    private val prefetchRunnable = Runnable {
+        try {
+            if (pendingAutoScroll == null) collectBandItems(orderedWindows(), 1)
+        } catch (t: Throwable) {
+            Log.w(TAG, "prefetch failed", t)
+        }
+    }
+
     private fun focusChosenItem(
         target: AccessibilityNodeInfo,
         index1Based: Int,
@@ -2628,10 +3603,19 @@ class ReaderService : AccessibilityService() {
         started: Long,
         bandLabel: String,
     ) {
+        if (FormattedText.wanted && WebContext.chromeRole(target) != null) {
+            // A browser gives the formatting only for the element that has the focus.
+            recordPreSpoken(target)
+            target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+            target.refresh()
+        }
         val label = describeNode(target)
         if (label.isNotBlank()) {
             recordPreSpoken(target)
         }
+        // Speech first: moving the focus waits for the app, and the announcement need not.
+        speakTargetImmediately(target, label, focusSucceeded = false, forceSpeak = true)
+        val spokenAfter = SystemClock.elapsedRealtime() - started
         val moved = try {
             target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
         } catch (t: Throwable) {
@@ -2640,12 +3624,12 @@ class ReaderService : AccessibilityService() {
         if (bandLabel == "app") {
             rememberWindowFocus(target)
         }
+        if (moved && label.isNotBlank()) recordPreSpoken(target)
         val elapsed = SystemClock.elapsedRealtime() - started
         Log.i(TAG, "move forward=" + forward + " [" + classNameOf(target) + "] -> " + label + " focus=" + moved)
         DiagnosticLog.detailed(
-            "moveFocus forward=$forward band=$bandLabel $index1Based/$total focus=$moved total=${elapsed}ms ${nodeDiag(target)}",
+            "moveFocus forward=$forward band=$bandLabel $index1Based/$total focus=$moved spoken=${spokenAfter}ms total=${elapsed}ms ${nodeDiag(target)}",
         )
-        speakTargetImmediately(target, label, moved, forceSpeak = true)
     }
 
     private fun cancelPendingAutoScroll() {
@@ -3011,9 +3995,12 @@ class ReaderService : AccessibilityService() {
         val actionable = isActionable(node)
         if (actionable) {
             out.add(node)
-        } else if (!insideActionable && ownLabel(node) != null) {
+        } else if (!insideActionable && ownLabel(node) != null && !WebContext.isBullet(node)) {
             out.add(node)
         }
+        // A button speaks the texts inside it. A web page or a scrolling area can take the focus
+        // as well, but its texts are items of their own.
+        val covers = actionable && !node.isScrollable && !NodeTextHelper.isWebViewClassName(node.className)
 
         for (index in 0 until node.childCount) {
             if (budget[0] >= MAX_NODES) return
@@ -3023,7 +4010,7 @@ class ReaderService : AccessibilityService() {
                 null
             } ?: continue
             budget[0]++
-            collect(child, out, insideActionable || actionable, depth + 1, budget)
+            collect(child, out, insideActionable || covers, depth + 1, budget)
         }
     }
 
@@ -3427,6 +4414,9 @@ class ReaderService : AccessibilityService() {
             BACKSPACE.repeat(minOf(change.deleted.length, MAX_TYPING_ECHO))
         }
 
+        if (!typed.last().isLetterOrDigit() && typed.last() != BACKSPACE.first()) {
+            event.source?.let { scheduleSpellingCheck(it) }
+        }
         if (typed.isNotEmpty() && typed != BACKSPACE) {
             lastTypedChar = typed.last()
             lastTypedAt = System.currentTimeMillis()
@@ -3453,6 +4443,9 @@ class ReaderService : AccessibilityService() {
         if (shouldSilenceStatusBarItem(node)) return
         if (node.isPassword) return
         val content = nodeText(node) ?: return
+        if (NvdaOptions.bool("reviewCursor.followCaret", true) && node.isEditable && event.toIndex >= 0) {
+            setReviewAnchor(node, content, event.toIndex)
+        }
 
         var start = event.fromIndex
         var end = event.toIndex
@@ -3506,7 +4499,7 @@ class ReaderService : AccessibilityService() {
     }
 
     /** The clipboard's text, if it holds any. */
-    private fun clipboardText(): String? = try {
+    internal fun clipboardText(): String? = try {
         val manager = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
         val clip = manager?.primaryClip
         if (clip == null || clip.itemCount == 0) null else clip.getItemAt(0).coerceToText(this)?.toString()
@@ -3551,6 +4544,7 @@ class ReaderService : AccessibilityService() {
     private fun utterQueued(text: String) {
         if (text.isBlank()) return
         lastSpoken = text
+        speechHistory.add(text)
         if (!voiceFeedback) return
         if (!Python.isStarted()) {
             speech?.speak(text, flush = false)
@@ -3566,14 +4560,16 @@ class ReaderService : AccessibilityService() {
         DiagnosticLog.detailed("utterQueued len=${text.length} pyFocus=${SystemClock.elapsedRealtime() - t0}ms")
     }
 
-    private fun utter(text: String, bypassRepeat: Boolean) {
+    private fun utter(text: String, bypassRepeat: Boolean, record: Boolean = true) {
         lastSpoken = text
+        if (record) speechHistory.add(text)
         if (!voiceFeedback) return
         if (!bypassRepeat && isRepeat(text)) {
             DiagnosticLog.detailed("speech skipped repeat len=${text.length}")
             return
         }
 
+        EspeakAudio.markRequest()
         val t0 = SystemClock.elapsedRealtime()
         // A new element interrupts whatever is still being spoken: the finger must win.
         try {
@@ -3704,7 +4700,9 @@ class ReaderService : AccessibilityService() {
         val rawLabel = if (node.isPassword) {
             str(R.string.reader_password)
         } else {
-            ownLabel(node) ?: descendantText(node)
+            (if (node.contentDescription.isNullOrBlank()) FormattedText.describe(this, node.text) else null)
+                ?: ownLabel(node)
+                ?: descendantText(node)
         }
         val label = if (!node.isPassword && NodeTextHelper.isOnlyRoleOrState(rawLabel, roleText, stateTokens)) {
             firstNonBlank(
@@ -3768,6 +4766,9 @@ class ReaderService : AccessibilityService() {
         if (!node.isEnabled && !mentions(label, str(R.string.reader_state_disabled))) {
             parts.add(str(R.string.reader_state_disabled))
         }
+        for (detail in details(node)) {
+            if (!mentions(label, detail)) parts.add(detail)
+        }
         collectionItemPositionText(node)?.let { posText ->
             if (!mentions(label, posText)) parts.add(posText)
         }
@@ -3777,7 +4778,9 @@ class ReaderService : AccessibilityService() {
 
     private fun collectionItemPositionText(node: AccessibilityNodeInfo): String? {
         if (!GesturePrefs.speakPositions(this)) return null
-        val itemInfo = node.collectionItemInfo ?: return null
+        val itemInfo = node.collectionItemInfo ?: return guessedPositionText(node)
+        // A cell's place is said with the table; see WebContext.
+        if (WebContext.chromeRole(node) in WEB_CELLS) return null
         var collection: AccessibilityNodeInfo.CollectionInfo? = null
         var parent = try { node.parent } catch (_: Throwable) { null }
         var climbed = 0
@@ -3934,6 +4937,28 @@ class ReaderService : AccessibilityService() {
             (node.isFocusable && !node.isScrollable && (ownLabel(node) != null || (node.childCount > 0 && descendantText(node) != null)))
 
     private fun roleOf(node: AccessibilityNodeInfo): String? {
+        WebContext.chromeRole(node)?.let { role ->
+            when (role) {
+                "heading" -> return if (NvdaOptions.bool("documentFormatting.reportHeadings", true)) {
+                    // Chromium's own description of the role carries the level: "heading 2".
+                    node.extras?.getCharSequence(EXTRA_ROLE_DESCRIPTION)?.toString()?.ifBlank { null }
+                        ?: str(R.string.reader_role_heading)
+                } else {
+                    null
+                }
+                "link" -> return if (NvdaOptions.bool("documentFormatting.reportLinks", true)) {
+                    str(R.string.reader_role_link)
+                } else {
+                    null
+                }
+                "image" -> return if (NvdaOptions.bool("documentFormatting.reportGraphics", true)) {
+                    str(R.string.reader_role_image)
+                } else {
+                    null
+                }
+                else -> Unit
+            }
+        }
         if (node.rangeInfo != null) return str(R.string.reader_role_slider)
         val name = node.className?.toString()
         if (name != null) {
@@ -3953,6 +4978,7 @@ class ReaderService : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.isHeading) {
             return str(R.string.reader_role_heading)
         }
+        if (NodeTextHelper.isLink(node)) return str(R.string.reader_role_link)
         return if (node.isEditable) str(R.string.reader_role_edit) else null
     }
 
@@ -4136,16 +5162,22 @@ class ReaderService : AccessibilityService() {
         eventQueue = null
         stopNavigationThread()
         clearSwipePassthrough()
+        bottomBar?.destroy()
+        bottomBar = null
         screenCurtain?.destroy()
         screenCurtain = null
         ocrController?.close()
         ocrController = null
+        magnifier?.release()
+        magnifier = null
+        AudioRouting.detach()
         mainHandler.removeCallbacksAndMessages(null)
         // ReaderBridge holds this service: leaving it set would run commands against a dead one.
         ReaderBridge.detach(this)
         SpeechBridge.detach()
         speech?.shutdown()
         speech = null
+        AudioKeepAlive.release()
         super.onDestroy()
     }
 
@@ -4156,7 +5188,7 @@ class ReaderService : AccessibilityService() {
         const val NAV_THREAD_NAME = "talkingeye-nav"
         const val SAY_ALL_THREAD_NAME = "nvda-say-all"
         const val TYPING_DEDUPE_MS = 700L
-        const val CLIP_LABEL = "Talking Eye"
+        const val CLIP_LABEL = "NVDA"
         val SCROLL_COMMANDS = setOf(
             "SCROLL_FORWARD",
             "SCROLL_BACK",
@@ -4198,6 +5230,11 @@ class ReaderService : AccessibilityService() {
         const val SLOW_SCROLL_FRACTION = 0.28f
         const val SLOW_SCROLL_INITIAL_DELAY_MS = 600L
         const val SLOW_SCROLL_INTERVAL_MS = 1050L
+        const val EDGE_SCROLL_STEP_MS = 110L
+        const val EDGE_SCROLL_JUMP_MS = 600L
+        const val EDGE_SCROLL_REFUSED = 4
+        const val EDGE_SCROLL_STILL_STEPS = 12
+        const val EDGE_SCROLL_MAX_MS = 20_000L
         const val AUTO_SCROLL_SETTLE_AFTER_EVENT_MS = 8L
         const val AUTO_SCROLL_MAX_WAIT_MS = 220L
         const val AUTO_SCROLL_SUPPRESS_MS = 650L
@@ -4206,6 +5243,47 @@ class ReaderService : AccessibilityService() {
         const val STALE_WINDOW_EVENT_MS = 250L
         const val RESTORE_WINDOW_FOCUS_DELAY_MS = 90L
         const val STATUS_BAR_DIVISOR = 8
+        /** A new window keeps changing for a moment; collecting its items before that is wasted. */
+        const val PREFETCH_SETTLE_MS = 80L
+        const val BOTTOM_STRIP_RETRY_MS = 1500L
+        private val BOTTOM_BAR_TOKEN = Any()
+
+        private const val PROGRESS_MODE = "presentation.progressBarUpdates.progressBarOutputMode"
+        private const val EXTRA_ROLE_DESCRIPTION = "AccessibilityNodeInfo.roleDescription"
+        private val WEB_CELLS = setOf("cell", "gridCell", "columnHeader", "rowHeader")
+
+        /** Chromium's roles that say themselves that something can be activated. */
+        private val WEB_CONTROLS = setOf(
+            "button", "link", "checkBox", "radioButton", "comboBoxSelect", "comboBoxMenuButton",
+            "textField", "textFieldWithComboBox", "searchBox", "slider", "switch", "tab", "menuItem",
+            "popUpButton", "toggleButton", "listBoxOption", "spinButton", "rootWebArea", "heading",
+        )
+
+        /** Android's spelling checker answers about half a second after the word is finished. */
+        private const val SPELLING_DELAY_MS = 900L
+
+        /** A page counts as loaded when nothing has changed for this long. */
+        private const val PAGE_SETTLE_MS = 1_200L
+
+        /** A mouse and a finger look the same in a hover event; a finger was down just now. */
+        private const val MOUSE_AFTER_TOUCH_MS = 400L
+
+        /** How long to wait for say all to end before it starts again at another place. */
+        private const val SKIM_WAIT_MS = 1_000L
+
+        private const val PAGE_SETTLE_MAX_MS = 2_000L
+        private const val UPDATE_CHECK_DELAY_MS = 60_000L
+        private const val UPDATE_CHECK_RETRY_MS = 10 * 60 * 1000L
+        private const val UPDATE_CHECK_REPEAT_MS = 6 * 60 * 60 * 1000L
+
+        /** The bit for the sound in NVDA's reportSpellingErrors2. */
+        private const val SPELLING_SOUND = 2
+
+        private const val MOUSE_MIN_HZ = 220.0
+        private const val MOUSE_MAX_HZ = 880.0
+        private const val MOUSE_BEEP_MS = 40
+        private const val HIGHLIGHT_WIDTH_DP = 6
+        private const val HIGHLIGHT_COLOR = 0xFFFF0266.toInt()
 
         @Volatile
         private var activeServiceRef: WeakReference<ReaderService>? = null
@@ -4217,6 +5295,23 @@ class ReaderService : AccessibilityService() {
         @JvmStatic
         fun notifyScreenCurtainChanged() {
             activeServiceRef?.get()?.syncScreenCurtain()
+        }
+
+        @JvmStatic
+        fun notifyBottomActionBarChanged() {
+            val service = activeServiceRef?.get() ?: return
+            service.mainHandler.post {
+                service.bottomBar?.setEnabled(GesturePrefs.bottomActionBar(service))
+            }
+        }
+
+        /** NVDA's settings have arrived or changed; see [NvdaOptions]. */
+        fun notifyOptionsChanged() {
+            EspeakAudio.optionsChanged()
+            AudioKeepAlive.optionsChanged()
+            AudioRouting.optionsChanged()
+            val service = activeServiceRef?.get() ?: return
+            service.mainHandler.post { service.onOptionsChanged() }
         }
 
         @JvmStatic

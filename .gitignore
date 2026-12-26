@@ -15,6 +15,9 @@ release.properties
 *.jks
 *.keystore
 
+# Built APKs
+releases/
+
 # Chaquopy generated artifacts
 app/build/
 

@@ -1,0 +1,126 @@
+# Publishes a version: push a tag "v" + versionName from app/build.gradle.kts, for example
+#   git tag -a v1.0beta2 -m "What is new" && git push origin v1.0beta2
+# The message of the tag becomes the text of the release. Installed copies find the release by
+# themselves (app/src/main/java/org/talkingeye/nvda/Updater.kt); alpha, beta and rc versions are
+# marked as prereleases and are offered only to those who already run a test version.
+#
+# Secrets: KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD. The key must stay the same
+# for good, because Android refuses an update that is signed with another one.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the version
+        run: |
+          set -euo pipefail
+          name() { sed -n 's/^ *versionName = "\(.*\)".*/\1/p'; }
+          code() { sed -n 's/^ *versionCode = \([0-9]*\).*/\1/p'; }
+          version=$(name < app/build.gradle.kts)
+          number=$(code < app/build.gradle.kts)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but versionName is $version"
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*((alpha|beta|rc)[0-9]+)?$ ]]; then
+            echo "::error::The updater does not understand the version $version"
+            exit 1
+          fi
+          for tag in $(git tag --list 'v*'); do
+            [ "$tag" = "$GITHUB_REF_NAME" ] && continue
+            old=$(git show "$tag:app/build.gradle.kts" | code)
+            if [ "$number" -le "$old" ]; then
+              echo "::error::versionCode $number must be higher than $old of $tag"
+              exit 1
+            fi
+          done
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # No cache: what is signed is built from scratch.
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-disabled: true
+
+      - name: Put the signing key in place
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          {
+            printf 'storeFile=%s\n' "$RUNNER_TEMP/release.jks"
+            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+          } > release.properties
+
+      - name: Unit tests and signed build
+        run: ./build-release.sh
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f release.properties "$RUNNER_TEMP/release.jks"
+
+      - name: Check the signature
+        run: |
+          set -euo pipefail
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs releases/*.apk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk
+          path: releases/*.apk
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk
+      - name: Publish the release
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          options=(--verify-tag --title "NVDA for Android $version")
+          [[ "$version" =~ (alpha|beta|rc) ]] && options+=(--prerelease)
+          tag=$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          gh api "repos/$GH_REPO/git/tags/$tag" --jq .message > notes.md 2>/dev/null || echo "Version $version" > notes.md
+          gh release create "$GITHUB_REF_NAME" *.apk "${options[@]}" --notes-file notes.md

@@ -81,6 +81,7 @@ object GeneralPanel {
             },
         )
 
+        OptionPanel.fill(column, draft, "general")
         return column
     }
 

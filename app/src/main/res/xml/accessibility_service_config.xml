@@ -9,5 +9,7 @@
     android:canRetrieveWindowContent="true"
     android:canRequestTouchExplorationMode="true"
     android:canPerformGestures="true"
+    android:canRequestFilterKeyEvents="true"
+    android:canControlMagnification="true"
     android:canTakeScreenshot="true"
     android:isAccessibilityTool="true" />

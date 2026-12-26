@@ -21,6 +21,8 @@ COMMANDS = [
 	("LAST_IN_SCREEN", "Move to last item on screen", "الانتقال إلى آخر عنصر في الشاشة", "port"),
 	("PREV_CONTAINER", "Move to previous container", "الانتقال إلى الحاوية السابقة", "port"),
 	("NEXT_CONTAINER", "Move to next container", "الانتقال إلى الحاوية التالية", "port"),
+	("PREVIOUS_LINK", "Move to previous link", "الانتقال إلى الرابط السابق", "port"),
+	("NEXT_LINK", "Move to next link", "الانتقال إلى الرابط التالي", "port"),
 	("PREVIOUS_WINDOW", "Move to previous window", "الانتقال إلى النافذة السابقة", "port"),
 	("NEXT_WINDOW", "Move to next window", "الانتقال إلى النافذة التالية", "port"),
 	("PERFORM_CLICK", "Performs default action on current item", "تنفيذ الإجراء الافتراضي على العنصر الحالي", "nvda"),
@@ -35,6 +37,7 @@ COMMANDS = [
 	("REVIEW_PREV_LINE", "Moves review cursor to previous line", "النقل إلى السطر السابق في المراجعة", "port"),
 	("REVIEW_NEXT_LINE", "Moves review cursor to next line", "النقل إلى السطر التالي في المراجعة", "port"),
 	("REVIEW_CURRENT_LINE", "Reports current line in review", "الإعلان عن سطر المراجعة الحالي", "port"),
+	("REVIEW_CURRENT_CHAR", "Report current character in review", "الإعلان عن الحرف الحالي في المراجعة", "nvda"),
 	("REVIEW_CURRENT_WORD", "Report current word in review", "الإعلان عن الكلمة الحالية في المراجعة", "nvda"),
 	("REVIEW_NEXT_MODE", "Switches to next review mode", "التبديل إلى وضع المراجعة التالي", "port"),
 	("REVIEW_PREV_MODE", "Switches to previous review mode", "التبديل إلى وضع المراجعة السابق", "port"),
@@ -47,6 +50,8 @@ COMMANDS = [
 	("READ_FROM_CURRENT", "Read current item", "قراءة العنصر الحالي", "port"),
 	("REPEAT_LAST_PHRASE", "Repeat last spoken phrase", "إعادة قراءة آخر رسالة منطوقة", "nvda"),
 	("SPELL_LAST_PHRASE", "Spell last spoken phrase", "تهجئة آخر رسالة منطوقة", "port"),
+	("SPEECH_HISTORY_PREVIOUS", "Previous item in speech history", "العنصر السابق في سجل النطق", "port"),
+	("SPEECH_HISTORY_NEXT", "Next item in speech history", "العنصر التالي في سجل النطق", "port"),
 	("PAUSE_OR_RESUME_FEEDBACK", "Pause or resume speech feedback", "إيقاف النُطق مؤقتاً أو استئنافه", "port"),
 	("CYCLE_SPEECH_MODE", "Cycles speech mode", "التنقل بين أوضاع النطق", "nvda"),
 	("TOGGLE_VOICE_FEEDBACK", "Toggle voice feedback", "تفعيل النُطق أو تعطيله", "port"),
@@ -65,6 +70,8 @@ COMMANDS = [
 	("SCROLL_BACK", "Scroll back", "التمرير للخلف", "nvda"),
 	("SCROLL_UP", "Scroll up", "التمرير للأعلى", "port"),
 	("SCROLL_DOWN", "Scroll down", "التمرير للأسفل", "port"),
+	("SCROLL_TO_TOP", "Scroll to the very top", "التمرير إلى البداية", "port"),
+	("SCROLL_TO_BOTTOM", "Scroll to the very bottom", "التمرير إلى النهاية", "port"),
 	("SCROLL_LEFT", "Scroll left", "التمرير لليمين", "port"),
 	("SCROLL_RIGHT", "Scroll right", "التمرير لليسار", "port"),
 	("TOGGLE_SLOW_SCROLL_FORWARD", "Continuous slow scroll forward", "التمرير التلقائي البطيء للأمام", "port"),
@@ -74,6 +81,11 @@ COMMANDS = [
 	("OVERVIEW", "Overview", "التطبيقات الأخيرة", "port"),
 	("NOTIFICATIONS", "Notifications", "لوحة الإشعارات", "port"),
 	("QUICK_SETTINGS", "Quick Settings", "الإعدادات السريعة", "port"),
+	("ALL_APPS", "All apps", "جميع التطبيقات", "port"),
+	("MEDIA_CONTROL", "Play or pause media, answer or end call", "تشغيل الوسائط أو إيقافها، والرد على المكالمة أو إنهاؤها", "port"),
+	("LOCK_SCREEN", "Lock screen", "قفل الشاشة", "port"),
+	("TAKE_SCREENSHOT", "Take screenshot", "التقاط لقطة شاشة", "port"),
+	("POWER_DIALOG", "Power menu", "قائمة التشغيل", "port"),
 	("ANNOUNCE_CURRENT_TIME_AND_DATE", "Announce current time and date", "الإعلان عن الوقت والتاريخ", "port"),
 	("ANNOUNCE_BATTERY_STATE", "Announce battery status", "الإعلان عن حالة البطارية", "port"),
 	("ANNOUNCE_CURRENT_TITLE", "Announce current window title", "الإعلان عن عنوان النافذة الحالية", "port"),
@@ -82,6 +94,18 @@ COMMANDS = [
 	("COPY", "Copy", "نسخ", "nvda"),
 	("CUT", "Cut", "قص", "nvda"),
 	("PASTE", "Paste", "لصق", "nvda"),
+	("TOGGLE_BROWSE_MODE", "Switch between browse mode and focus mode", "التبديل بين نمط التصفح ونمط التركيز", "port"),
+	("CYCLE_DUCKING_MODE", "Change audio ducking mode", "تغيير وضع خفض الصوت", "port"),
+	("TOGGLE_MAGNIFIER", "Turn magnifier on or off", "تشغيل المكبّر أو إيقافه", "port"),
+	("MAGNIFIER_ZOOM_IN", "Magnifier: zoom in", "المكبّر: تكبير", "port"),
+	("MAGNIFIER_ZOOM_OUT", "Magnifier: zoom out", "المكبّر: تصغير", "port"),
+	("MAGNIFIER_PAN_LEFT", "Magnifier: move view left", "المكبّر: تحريك العرض لليسار", "port"),
+	("MAGNIFIER_PAN_RIGHT", "Magnifier: move view right", "المكبّر: تحريك العرض لليمين", "port"),
+	("MAGNIFIER_PAN_UP", "Magnifier: move view up", "المكبّر: تحريك العرض لأعلى", "port"),
+	("MAGNIFIER_PAN_DOWN", "Magnifier: move view down", "المكبّر: تحريك العرض لأسفل", "port"),
+	("REMOTE_TOGGLE_CONNECTION", "Remote Access: connect or disconnect", "الوصول عن بعد: الاتصال أو قطع الاتصال", "port"),
+	("REMOTE_TOGGLE_CONTROL", "Remote Access: control the other computer or this phone", "الوصول عن بعد: التحكم في الجهاز الآخر أو في هذا الهاتف", "port"),
+	("REMOTE_SEND_CLIPBOARD", "Remote Access: send clipboard", "الوصول عن بعد: إرسال الحافظة", "port"),
 	("SAVE_CONFIGURATION", "Save configuration", "حفظ التعديلات", "nvda"),
 	("OPEN_NVDA_MENU", "Shows the NVDA menu", "إظهار قائمة NVDA", "nvda"),
 ]
@@ -124,16 +148,22 @@ def _save_configuration():
 def _cycle_speech_mode():
 	"""NVDA's NVDA+s: step to the next speech mode and say which one is now active.
 
-	The mode names are NVDA's own Arabic strings, and the announcement goes through the speech
-	layer after the mode changed, so the new mode is the one that says its own name.
+	As in NVDA, the name is spoken in talk mode and the new mode applies after that: otherwise
+	"off" and "beeps" could not say that they are on now.
 	"""
 	try:
 		import speech_settings
 
 		name = speech_settings.cycle_speech_mode()
 		import reader
+		import speech
 
-		reader.on_focus(speech_settings.speech_mode_label(name), on_demand=True)
+		mode = speech.getState().speechMode
+		speech.setSpeechMode(speech.SpeechMode.talk)
+		try:
+			reader.on_focus(speech_settings.speech_mode_label(name), on_demand=True)
+		finally:
+			speech.setSpeechMode(mode)
 		return True
 	except Exception:
 		_diag.log("cycle speech mode failed: " + traceback.format_exc())
@@ -154,8 +184,28 @@ def _review_content():
 			import review_cursor
 
 			review_cursor.set_content(payload)
+			_review_follow(review_cursor)
 	except Exception:
 		_diag.log("review content failed: " + traceback.format_exc())
+
+
+_followed = 0
+
+
+def _review_follow(review_cursor):
+	"""Go where the focus, the caret or the mouse went since the last review command.
+
+	The service only reports the ones the Review Cursor settings ask it to follow.
+	"""
+	global _followed
+	anchor = json.loads(str(jclass("org.talkingeye.nvda.ReaderBridge").reviewAnchor()))
+	if anchor.get("seq", 0) == _followed:
+		return
+	_followed = anchor["seq"]
+	if anchor["offset"] >= 0 and review_cursor.set_offset(anchor["text"], anchor["offset"]):
+		return
+	if anchor["index"] >= 0:
+		review_cursor.set_piece(anchor["index"])
 
 
 def _review_move(unit, forward=True):
@@ -205,7 +255,59 @@ def _review_mode(forward=True):
 		return False
 
 
+def _remote(name):
+	def run():
+		import android_remote
+
+		return getattr(android_remote, name)()
+
+	return run
+
+
+def _cycle_ducking_mode():
+	import android_settings
+	import reader
+
+	key = "audio.audioDuckingMode"
+	options = android_settings._ROWS[key].options()
+	mode = (int(android_settings.values()[key]) + 1) % len(options)
+	android_settings.set_value(key, str(mode))
+	reader.on_focus(options[mode][1], on_demand=True)
+	return True
+
+
+def _toggle_magnifier():
+	import android_settings
+	import reader
+
+	key = "magnifier.enabled"
+	enabled = not android_settings.values()[key]
+	android_settings.set_value(key, enabled)
+	phrase = "magnifierOn" if enabled else "magnifierOff"
+	reader.on_focus(android_settings._translate(android_settings._PHRASES[phrase]), on_demand=True)
+	return True
+
+
+def _zoom_magnifier(step):
+	import android_settings
+	import reader
+
+	key = "magnifier.zoom"
+	row = android_settings._ROWS[key]
+	zoom = min(max(android_settings.values()[key] + step, row.low), row.high)
+	android_settings.set_value(key, zoom)
+	reader.on_focus("%d %%" % zoom, on_demand=True)
+	return True
+
+
 _NVDA_SIDE = {
+	"TOGGLE_MAGNIFIER": _toggle_magnifier,
+	"MAGNIFIER_ZOOM_IN": lambda: _zoom_magnifier(50),
+	"MAGNIFIER_ZOOM_OUT": lambda: _zoom_magnifier(-50),
+	"CYCLE_DUCKING_MODE": _cycle_ducking_mode,
+	"REMOTE_TOGGLE_CONNECTION": _remote("toggle_connection"),
+	"REMOTE_TOGGLE_CONTROL": _remote("toggle_control"),
+	"REMOTE_SEND_CLIPBOARD": _remote("send_clipboard"),
 	"PAUSE_OR_RESUME_FEEDBACK": _pause_or_resume,
 	"CYCLE_SPEECH_MODE": _cycle_speech_mode,
 	"REVIEW_PREV_CHAR": lambda: _review_move("character", False),
@@ -215,6 +317,7 @@ _NVDA_SIDE = {
 	"REVIEW_PREV_LINE": lambda: _review_move("line", False),
 	"REVIEW_NEXT_LINE": lambda: _review_move("line", True),
 	"REVIEW_CURRENT_LINE": _review_report,
+	"REVIEW_CURRENT_CHAR": lambda: _review_report("character"),
 	"REVIEW_CURRENT_WORD": lambda: _review_report("word"),
 	"REVIEW_NEXT_MODE": lambda: _review_mode(True),
 	"REVIEW_PREV_MODE": lambda: _review_mode(False),
@@ -258,6 +361,10 @@ def run_command(identifier):
 	if identifier not in _BY_ID:
 		_diag.log("unknown command: " + identifier)
 		return "unknown command: " + identifier
+	import android_remote
+
+	if android_remote.intercept(identifier):
+		return "ok"
 	handler = _NVDA_SIDE.get(identifier)
 	done = handler() if handler is not None else _android(identifier)
 	_diag.log("command " + identifier + " done=" + str(done))

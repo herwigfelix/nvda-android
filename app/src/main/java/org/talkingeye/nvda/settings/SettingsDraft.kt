@@ -68,7 +68,9 @@ class SettingsDraft private constructor(
         val problem = loadError
         if (problem != null) return WriteResult(listOf(problem))
 
-        val keys = changedKeys()
+        // A value set back to what it was at the start is not "changed", but an earlier Apply
+        // may have written something else since, so everything written before is written again.
+        val keys = inWriteOrder((changedKeys() + appliedKeys).distinct())
         if (keys.isEmpty()) return WriteResult(emptyList())
 
         val failures = ArrayList<String>()
@@ -105,6 +107,21 @@ class SettingsDraft private constructor(
             appliedKeys.clear()
         }
         return WriteResult(failures)
+    }
+
+    /**
+     * Read the values of an [OptionPanel] category again, after one of its buttons changed them.
+     * Cancel keeps them: the button was the user's decision.
+     */
+    fun reload(category: String) {
+        val prefix = if (category == "remote_access") "remote." else return
+        val data = JSONObject(module().callAttr("get_settings").toString())
+        for (key in data.keys()) {
+            if (!key.startsWith(prefix)) continue
+            current[key] = data.get(key)
+            original[key] = data.get(key)
+            appliedKeys.remove(key)
+        }
     }
 
     private fun write(key: String, value: Any?): String = try {

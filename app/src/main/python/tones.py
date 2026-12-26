@@ -5,42 +5,9 @@
 
 """Utilities to generate and play tones"""
 
-import atexit
-from ctypes import create_string_buffer
-
-import config
 import extensionPoints
 import nvwave
 from logHandler import log
-
-SAMPLE_RATE = 44100
-
-player = None
-
-
-def initialize():
-	global player
-	try:
-		player = nvwave.WavePlayer(
-			channels=2,
-			samplesPerSec=int(SAMPLE_RATE),
-			bitsPerSample=16,
-			outputDevice=config.conf["audio"]["outputDevice"],
-			wantDucking=False,
-			purpose=nvwave.AudioPurpose.SOUNDS,
-		)
-	except Exception:
-		log.warning("Failed to initialize audio for tones", exc_info=True)
-		player = None
-
-
-# When exiting, ensure player is deleted before modules get cleaned up.
-# Otherwise, WavePlayer.__del__ will fail with an exception.
-@atexit.register
-def terminate():
-	global player
-	player = None
-
 
 decide_beep = extensionPoints.Decider()
 """
@@ -79,12 +46,5 @@ def beep(
 			"Beep canceled by handler registered to decide_beep extension point",
 		)
 		return
-	if not player:
-		return
-	from NVDAHelper.localLib import generateBeep
-
-	bufSize = generateBeep(None, hz, length, left, right)
-	buf = create_string_buffer(bufSize)
-	generateBeep(buf, hz, length, left, right)
-	player.stop()
-	player.feed(buf.raw)
+	# The Windows helper that makes the tone does not exist here; Android makes its own.
+	nvwave.beep(hz, length, left, right)

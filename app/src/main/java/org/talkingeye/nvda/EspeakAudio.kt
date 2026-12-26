@@ -4,6 +4,8 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
+import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -32,8 +34,24 @@ object EspeakAudio {
     /** Pause an idle low-latency track promptly after drain so HAL avoids ~180ms buffer timeouts. */
     private const val STANDBY_DELAY_MS = 60L
 
+    /** Enough audio in the track to ride out a busy moment, now that it need not be full to start. */
+    private const val BUFFER_MS = 100
+    /** How much audio has to be there before Android starts playing (API 31+). */
+    private const val START_THRESHOLD_MS = 10
+    /** adb shell setprop log.tag.NvdaLatency DEBUG logs when speech really starts to play. */
+    private const val LATENCY_TAG = "NvdaLatency"
+
     @Volatile
     private var track: AudioTrack? = null
+
+    /** The rate the track runs at; [sampleRate] is what the synthesizer delivers. */
+    private var outputRate = 22050
+
+    /** Only touched while holding [stateLock]. */
+    private var resampler: Resampler? = null
+
+    @Volatile
+    private var requestedAt = 0L
 
     @Volatile
     private var sampleRate = 22050
@@ -46,6 +64,14 @@ object EspeakAudio {
 
     @Volatile
     private var paused = false
+
+    /**
+     * NVDA paused the speech, as opposed to [paused], which is also the standby between utterances.
+     * Writing and draining wait meanwhile instead of taking the silent track for a broken one.
+     * Cancelling speech always ends it, so a pause can never keep later speech quiet.
+     */
+    @Volatile
+    private var held = false
 
     @Volatile
     private var framesWritten = 0L
@@ -89,7 +115,11 @@ object EspeakAudio {
         val channelMask =
             if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val bytesPerFrame = (bitsPerSample / 8) * channels
-        val minBuffer = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding)
+        // The fast audio path is open only to tracks at the hardware's own rate.
+        val native = nativeRate()
+        val converts = bitsPerSample == 16 && native != null && native != sampleRate
+        val trackRate = if (converts) native!! else sampleRate
+        val minBuffer = AudioTrack.getMinBufferSize(trackRate, channelMask, encoding)
         if (minBuffer <= 0) {
             DiagnosticLog.add(
                 "EspeakAudio open refused: rate=$sampleRate channels=$channels minBuffer=$minBuffer" +
@@ -98,8 +128,10 @@ object EspeakAudio {
             lastError = "unsupported format, minBuffer=$minBuffer"
             return false
         }
-        // Low-latency speech buffer (~40ms target, floored at minBuffer) to avoid 300ms startup lag.
-        val bufferBytes = maxOf(minBuffer, sampleRate / 1000 * 40 * bytesPerFrame)
+        // Before API 31 a track starts only once its buffer is full, so there it has to stay small.
+        val hasThreshold = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val bufferMs = if (hasThreshold) BUFFER_MS else 40
+        val bufferBytes = maxOf(minBuffer, trackRate / 1000 * bufferMs * bytesPerFrame)
 
         var built: AudioTrack? = null
         for (attempt in 0 until 2) {
@@ -116,7 +148,7 @@ object EspeakAudio {
                         .setAudioFormat(
                             AudioFormat.Builder()
                                 .setEncoding(encoding)
-                                .setSampleRate(sampleRate)
+                                .setSampleRate(trackRate)
                                 .setChannelMask(channelMask)
                                 .build(),
                         )
@@ -130,9 +162,17 @@ object EspeakAudio {
                 }
             if (candidate != null && candidate.state == AudioTrack.STATE_INITIALIZED) {
                 built = candidate
+                if (hasThreshold) {
+                    try {
+                        candidate.startThresholdInFrames = trackRate / 1000 * START_THRESHOLD_MS
+                    } catch (problem: Throwable) {
+                        DiagnosticLog.add("EspeakAudio start threshold refused: $problem")
+                    }
+                }
                 DiagnosticLog.add(
-                    "EspeakAudio open rate=$sampleRate channels=$channels minBuffer=$minBuffer" +
-                        " buffer=$size state=${candidate.state} playState=${candidate.playState}",
+                    "EspeakAudio open rate=$sampleRate track=$trackRate channels=$channels minBuffer=$minBuffer" +
+                        " buffer=$size state=${candidate.state} playState=${candidate.playState}" +
+                        " fast=${candidate.performanceMode == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY}",
                 )
                 break
             }
@@ -155,6 +195,9 @@ object EspeakAudio {
         synchronized(stateLock) {
             cancelStandbyLocked()
             track = built
+            applyRouting(built)
+            outputRate = trackRate
+            resampler = if (converts) Resampler(sampleRate, trackRate, channels) else null
             paused = true
             framesWritten = 0L
             generation++
@@ -175,9 +218,35 @@ object EspeakAudio {
      */
     @JvmStatic
     fun write(data: ByteArray): Int {
+        AudioKeepAlive.touch()
+        AudioRouting.speaking()
+        val converted: ByteArray
+        val expected: Long
+        synchronized(stateLock) {
+            expected = generation
+            converted = resampler?.process(data) ?: data
+        }
+        val accepted = writeToTrack(converted, expected)
+        // The caller counts its own bytes, not the converted ones.
+        return if (accepted >= converted.size) {
+            data.size
+        } else {
+            (accepted.toLong() * data.size / converted.size).toInt()
+        }
+    }
+
+    /** Wait out a pause. Speech cancelled meanwhile shows in [generation], as it does without one. */
+    private fun waitWhileHeld(gen: Long) {
+        while (held && generation == gen) Thread.sleep(SLEEP_MS)
+    }
+
+    private fun writeToTrack(data: ByteArray, expected: Long): Int {
+        waitWhileHeld(expected)
         var current: AudioTrack
         var gen: Long
         synchronized(stateLock) {
+            // Cancelled since this chunk was converted: it belongs to the speech that was cut off.
+            if (generation != expected) return 0
             cancelStandbyLocked()
             activitySeq++
             current = track ?: return 0
@@ -205,9 +274,14 @@ object EspeakAudio {
             if (written > 0) {
                 offset += written
                 stalledFor = 0
+                if (requestedAt != 0L) measureStart(current, gen)
                 continue
             }
 
+            if (held) {
+                waitWhileHeld(gen)
+                continue
+            }
             val state = stateOf(current)
             val playState = playStateOf(current)
             if (state != AudioTrack.STATE_INITIALIZED) {
@@ -230,6 +304,7 @@ object EspeakAudio {
                     repairsHere++
                     synchronized(stateLock) {
                         if (generation != gen) return offset
+                        if (held) continue
                         current = resume(current, "write found playState=$playState") ?: return offset
                     }
                     continue
@@ -291,14 +366,18 @@ object EspeakAudio {
                 scheduleStandbyLocked(current, gen, activitySeq)
                 return
             }
-            if (paused) {
+            if (paused && !held) {
                 cancelStandbyLocked()
                 current = resume(current, "drain found the track paused") ?: return
                 gen = generation
             }
         }
-        val deadline = System.currentTimeMillis() + DRAIN_LIMIT_MS
+        var deadline = System.currentTimeMillis() + DRAIN_LIMIT_MS
         while (true) {
+            if (held) {
+                waitWhileHeld(gen)
+                deadline = System.currentTimeMillis() + DRAIN_LIMIT_MS
+            }
             // Cancelled or rebuilt underneath us: the head position we were waiting on is gone.
             if (generation != gen || track !== current) {
                 return
@@ -319,6 +398,7 @@ object EspeakAudio {
             if (playStateOf(current) != AudioTrack.PLAYSTATE_PLAYING) {
                 synchronized(stateLock) {
                     if (generation != gen) return
+                    if (held) continue
                     current = resume(current, "drain found playState=${playStateOf(current)}") ?: return
                 }
             }
@@ -345,10 +425,12 @@ object EspeakAudio {
     @Synchronized
     fun stop() {
         synchronized(stateLock) {
+            held = false
             cancelStandbyLocked()
             val current = track ?: return
             generation++
             activitySeq++
+            resampler?.reset()
             // Already drained: put an active track straight into standby rather than leaving it
             // polling empty buffers, while skipping flush overhead.
             if (headOf(current) >= framesWritten) {
@@ -375,6 +457,47 @@ object EspeakAudio {
         }
     }
 
+    /** Another output device or side was chosen. */
+    fun optionsChanged() {
+        synchronized(stateLock) { track?.let(::applyRouting) }
+    }
+
+    private fun applyRouting(target: AudioTrack) {
+        try {
+            AudioRouting.route(target)
+            AudioRouting.applyVolume(target, 1f)
+        } catch (problem: Throwable) {
+            DiagnosticLog.add("EspeakAudio routing failed: $problem")
+        }
+    }
+
+    /** An announcement was asked for just now; see [LATENCY_TAG]. */
+    fun markRequest() {
+        requestedAt = if (Log.isLoggable(LATENCY_TAG, Log.DEBUG)) System.nanoTime() else 0L
+    }
+
+    /** Log how long it took from the request to the first audio data, and until it played. */
+    private fun measureStart(current: AudioTrack, gen: Long) {
+        val asked = requestedAt
+        requestedAt = 0L
+        val firstData = (System.nanoTime() - asked) / 1_000_000
+        standbyExecutor.execute {
+            val deadline = System.nanoTime() + 400_000_000L
+            while (generation == gen && System.nanoTime() < deadline) {
+                if (headOf(current) > 0) {
+                    val playing = (System.nanoTime() - asked) / 1_000_000
+                    DiagnosticLog.add("latency firstData=${firstData}ms playing=${playing}ms")
+                    return@execute
+                }
+                Thread.sleep(1)
+            }
+        }
+    }
+
+    /** The sample rate the hardware runs at, or null when Android does not say. */
+    internal fun nativeRate(): Int? =
+        AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC).takeIf { it in 8000..192_000 }
+
     @JvmStatic
     fun currentGeneration(): Long = generation
 
@@ -384,6 +507,7 @@ object EspeakAudio {
         synchronized(stateLock) {
             cancelStandbyLocked()
             activitySeq++
+            held = switch && track != null
             val current = track ?: return
             try {
                 if (switch) {
@@ -436,7 +560,7 @@ object EspeakAudio {
     @JvmStatic
     fun describe(): String {
         val current = track ?: return "closed rate=$sampleRate channels=$channels bits=$bitsPerSample"
-        return "rate=$sampleRate channels=$channels bits=$bitsPerSample" +
+        return "rate=$sampleRate track=$outputRate channels=$channels bits=$bitsPerSample" +
             " state=${stateOf(current)} playState=${playStateOf(current)}" +
             " frames=$framesWritten bytes=$bytesWritten calls=$writeCalls" +
             " rebuilds=$rebuilds repairs=$repairs lastError=$lastError"
@@ -444,6 +568,7 @@ object EspeakAudio {
 
     private fun closeInternal() {
         synchronized(stateLock) {
+            held = false
             cancelStandbyLocked()
             activitySeq++
             val current = track ?: return

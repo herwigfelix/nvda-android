@@ -18,6 +18,13 @@ plugins {
     id("com.chaquo.python") version "17.2.0" apply false
 }
 
+// build-release.sh sets NVDA_BUILD_ROOT to keep the large intermediate files on another disk.
+System.getenv("NVDA_BUILD_ROOT")?.takeIf { it.isNotBlank() }?.let { root ->
+    allprojects {
+        layout.buildDirectory.set(file("$root/build/${if (this == rootProject) "root" else name}"))
+    }
+}
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }

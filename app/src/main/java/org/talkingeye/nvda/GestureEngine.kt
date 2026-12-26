@@ -2,6 +2,8 @@ package org.talkingeye.nvda
 
 import android.accessibilityservice.AccessibilityService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
@@ -35,9 +37,14 @@ internal class GestureEngine(
     private var rawFiredGesture: String? = null
     private var systemFiredInStroke: String? = null
 
-    fun onSystemGesture(gestureId: Int): Boolean {
+    private val handler = Handler(Looper.getMainLooper())
+    private val rawTap = Runnable { fireFromRawTouch("3finger_1tap") }
+
+    /** [lowerHalf] says where the fingers were; only the four-finger tap makes a difference of it. */
+    fun onSystemGesture(gestureId: Int, lowerHalf: Boolean = false): Boolean {
+        handler.removeCallbacks(rawTap)
         val rtl = isLayoutRtl()
-        val name = gestureNameForSystemId(gestureId, rtl) ?: run {
+        val name = gestureNameForSystemId(gestureId, rtl, lowerHalf) ?: run {
             DiagnosticLog.info("system gesture unrecognized id=$gestureId rtl=$rtl")
             return false
         }
@@ -71,6 +78,7 @@ internal class GestureEngine(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                handler.removeCallbacks(rawTap)
                 path.clear()
                 tracking = true
                 maxPointers = 1
@@ -100,10 +108,12 @@ internal class GestureEngine(
                 val duration = event.eventTime - downAt
                 // A three-finger tap: the platform usually reports this itself, but an OEM build
                 // that does not would leave the gesture dead, so we recognise it from the raw path
-                // too. The debounce keeps the two paths from firing it twice.
+                // too. It waits, because this may be the first tap of a double or triple tap, and
+                // because the platform's own report comes first where there is one.
                 if (maxPointers == 3 && duration <= TAP_MS && travel <= TAP_SLOP_PX) {
                     DiagnosticLog.detailed("raw touch 3finger tap dur=$duration travel=${travel.toInt()}")
-                    return fireFromRawTouch("3finger_1tap")
+                    if (systemFiredInStroke == null) handler.postDelayed(rawTap, RAW_TAP_WAIT_MS)
+                    return false
                 }
                 if (maxPointers != 1) {
                     DiagnosticLog.detailed("raw touch ignored maxPointers=$maxPointers dur=$duration")
@@ -232,6 +242,7 @@ internal class GestureEngine(
         private const val MIN_LEG_DP = 20f
         private const val CORNER_OVERRIDE_FACTOR = 0.6f
         private const val TAP_MS = 300L
+        private const val RAW_TAP_WAIT_MS = 700L
         private const val TAP_SLOP_PX = 40f
         private const val MAX_TWO_DIR_MS = 2000L
 
@@ -252,7 +263,11 @@ internal class GestureEngine(
          * orientation. Only horizontal 1-finger and straight back-and-forth swipes mirror under
          * RTL layouts, matching TalkBack's GestureShortcutMapping behaviour.
          */
-        fun gestureNameForSystemId(systemId: Int, isRtl: Boolean = false): String? = when (systemId) {
+        fun gestureNameForSystemId(
+            systemId: Int,
+            isRtl: Boolean = false,
+            lowerHalf: Boolean = false,
+        ): String? = when (systemId) {
             AccessibilityService.GESTURE_SWIPE_UP -> "up"
             AccessibilityService.GESTURE_SWIPE_DOWN -> "down"
             AccessibilityService.GESTURE_SWIPE_LEFT -> horizontalDir(false, mirrorForRtl = true, isRtl = isRtl)
@@ -292,7 +307,7 @@ internal class GestureEngine(
             AccessibilityService.GESTURE_3_FINGER_SWIPE_DOWN -> "3finger_swipe_down"
             AccessibilityService.GESTURE_3_FINGER_SWIPE_LEFT -> "3finger_swipe_left"
             AccessibilityService.GESTURE_3_FINGER_SWIPE_RIGHT -> "3finger_swipe_right"
-            AccessibilityService.GESTURE_4_FINGER_SINGLE_TAP -> "4finger_1tap"
+            AccessibilityService.GESTURE_4_FINGER_SINGLE_TAP -> if (lowerHalf) "4finger_1tap_bottom" else "4finger_1tap_top"
             AccessibilityService.GESTURE_4_FINGER_DOUBLE_TAP -> "4finger_2tap"
             AccessibilityService.GESTURE_4_FINGER_DOUBLE_TAP_AND_HOLD -> "4finger_2tap_hold"
             AccessibilityService.GESTURE_4_FINGER_TRIPLE_TAP -> "4finger_3tap"

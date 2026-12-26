@@ -51,6 +51,20 @@ class SpeechController(appContext: Context) {
     @Volatile
     private var activeSpeak = false
 
+    /** What the engine was given and has not finished, in order. */
+    private class Spoken(val text: String, val id: String) {
+        var reached = -1
+        var startedAt = 0L
+        var stopped = false
+    }
+
+    private val queued = LinkedHashMap<String, Spoken>()
+    private var held: List<Spoken> = emptyList()
+    private var engineIds = 0
+
+    /** How fast this engine speaks, in characters per millisecond, learned as it goes. */
+    private var speed = 0f
+
     private val pending = ArrayDeque<Utterance>()
     private val pendingLock = Any()
 
@@ -58,33 +72,87 @@ class SpeechController(appContext: Context) {
 
         override fun onStart(utteranceId: String?) {
             DiagnosticLog.detailed("SPEECH onStart id=$utteranceId")
+            synchronized(queued) {
+                queued[utteranceId]?.let {
+                    it.startedAt = SystemClock.elapsedRealtime()
+                    if (!it.stopped) activeSpeak = true
+                }
+            }
+        }
+
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+            synchronized(queued) { queued[utteranceId]?.reached = start }
         }
 
         override fun onDone(utteranceId: String?) {
             activeSpeak = false
+            synchronized(queued) {
+                val done = queued[utteranceId]
+                val took = SystemClock.elapsedRealtime() - (done?.startedAt ?: 0L)
+                if (done != null && done.startedAt > 0L && done.text.length >= 20 && took >= 500L) {
+                    speed = done.text.length.toFloat() / took
+                }
+            }
             DiagnosticLog.detailed("SPEECH onDone id=$utteranceId")
-            notifyPythonDone(utteranceId.orEmpty())
+            finished(utteranceId)
         }
 
         override fun onStop(utteranceId: String?, interrupted: Boolean) {
             activeSpeak = false
             DiagnosticLog.detailed("SPEECH onStop id=$utteranceId interrupted=$interrupted")
-            notifyPythonDone(utteranceId.orEmpty())
+            finished(utteranceId)
         }
 
         @Suppress("DEPRECATION")
         override fun onError(utteranceId: String?) {
             activeSpeak = false
             DiagnosticLog.add("SPEECH onError id=$utteranceId")
-            notifyPythonDone(utteranceId.orEmpty())
+            finished(utteranceId)
             requestRecovery()
         }
 
         override fun onError(utteranceId: String?, errorCode: Int) {
             activeSpeak = false
             DiagnosticLog.add("SPEECH onError id=$utteranceId code=$errorCode")
-            notifyPythonDone(utteranceId.orEmpty())
+            finished(utteranceId)
             requestRecovery()
+        }
+    }
+
+    /** The engine is through with one utterance. Those a pause took back are not over yet. */
+    private fun finished(engineId: String?) {
+        val done = synchronized(queued) { queued.remove(engineId) } ?: return
+        notifyPythonDone(done.id)
+    }
+
+    /**
+     * Android's speech engines cannot pause, so the speech is stopped and what was left of it is
+     * spoken on resuming, from the word that was reached. With an engine that does not report
+     * words that place is worked out from the time it has been speaking.
+     */
+    fun pause(paused: Boolean) {
+        if (paused) {
+            synchronized(queued) {
+                val left = queued.values.filter { !it.stopped }
+                if (left.isEmpty()) return
+                val now = SystemClock.elapsedRealtime()
+                for (item in left) {
+                    if (item.reached < 0 && item.startedAt > 0L) {
+                        item.reached = resumeOffset(item.text, now - item.startedAt, speed)
+                    }
+                }
+                held = left
+                queued.clear()
+                activeSpeak = false
+            }
+            tts?.stop()
+            return
+        }
+        val left = synchronized(queued) { held.also { held = emptyList() } }
+        for (item in left) {
+            val from = item.reached.coerceIn(0, item.text.length)
+            DiagnosticLog.detailed("SPEECH resume at $from of ${item.text.length}")
+            speak(item.text.substring(from), flush = false, utteranceId = item.id)
         }
     }
 
@@ -244,6 +312,7 @@ class SpeechController(appContext: Context) {
         lastRecoveryAt = now
         recovering = true
         ready = false
+        synchronized(queued) { queued.clear() }
         DiagnosticLog.add("SPEECH recovering attempt=$recoveryAttempts")
 
         val old = tts
@@ -472,10 +541,21 @@ class SpeechController(appContext: Context) {
 
         DiagnosticLog.detailed("SPEECH speak id=$utteranceId len=${text.length} flush=$flush")
         activeSpeak = true
-        val result = engine.speak(text, queueMode, null, utteranceId)
+        AudioRouting.speaking()
+        val options = android.os.Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_PAN, AudioRouting.pan())
+        }
+        val engineId = synchronized(queued) {
+            if (flush) held = emptyList()
+            val id = utteranceId + "#" + ++engineIds
+            queued[id] = Spoken(text, utteranceId)
+            id
+        }
+        val result = engine.speak(text, queueMode, options, engineId)
 
         if (result == TextToSpeech.ERROR) {
             activeSpeak = false
+            synchronized(queued) { queued.remove(engineId) }
             DiagnosticLog.add("SPEECH speak() returned ERROR id=$utteranceId")
             synchronized(pendingLock) {
                 pending.addFirst(Utterance(text, flush, utteranceId))
@@ -486,6 +566,8 @@ class SpeechController(appContext: Context) {
 
         Log.i(TAG, "speak() engine result=$result length=${text.length} id=$utteranceId")
     }
+
+    fun isSpeaking(): Boolean = activeSpeak && tts?.isSpeaking == true
 
     private fun flushPending() {
         val items = synchronized(pendingLock) {
@@ -536,16 +618,32 @@ class SpeechController(appContext: Context) {
     }
 
     fun speakStarted() {
-        speak(if (LocaleHelper.isArabic(context)) STARTED_AR else STARTED_EN)
+        speak(
+            when {
+                LocaleHelper.isArabic(context) -> STARTED_AR
+                LocaleHelper.isGerman(context) -> STARTED_DE
+                else -> STARTED_EN
+            },
+        )
     }
 
     fun speakStopped() {
-        speak(if (LocaleHelper.isArabic(context)) STOPPED_AR else STOPPED_EN)
+        speak(
+            when {
+                LocaleHelper.isArabic(context) -> STOPPED_AR
+                LocaleHelper.isGerman(context) -> STOPPED_DE
+                else -> STOPPED_EN
+            },
+        )
     }
 
     fun stop() {
         synchronized(pendingLock) {
             pending.clear()
+        }
+        synchronized(queued) {
+            held = emptyList()
+            queued.values.forEach { it.stopped = true }
         }
         if (activeSpeak) {
             activeSpeak = false
@@ -622,22 +720,36 @@ class SpeechController(appContext: Context) {
         ready = false
     }
 
-    private companion object {
-        const val TAG = "TalkingEye"
-        const val DIAGNOSTICS_ENABLED = false
-        const val DIAG_CLIP_LABEL = "talkingeye-diagnostic"
-        const val UTTERANCE_PREFIX = "talkingeye-"
-        const val STARTED_AR = "العين المتكلمة تعمل الآن"
-        const val STOPPED_AR = "العين المتكلمة تتوقف"
-        const val STARTED_EN = "Talking Eye is on"
-        const val STOPPED_EN = "Talking Eye is off"
-        const val MAX_RECOVERY_ATTEMPTS = 3
-        const val RECOVERY_WINDOW_MS = 30000L
-        const val RETRY_DELAY_MS = 2000L
-        const val INIT_TIMEOUT_MS = 6000L
-        const val MAX_PENDING_UTTERANCES = 8
-        const val SPEECH_PREFS_FILE = "gestures"
-        const val KEY_ANDROID_TTS_ENGINE = "__pref_android_tts_engine"
-        const val KEY_ANDROID_TTS_VOICE = "__pref_android_tts_voice"
+    internal companion object {
+        /**
+         * Where to go on in [text] after [spokenMs] at [speed] characters per millisecond: the start
+         * of a word a little before the estimate, since hearing two words twice beats missing one.
+         */
+        internal fun resumeOffset(text: String, spokenMs: Long, speed: Float): Int {
+            val estimate = ((spokenMs - RESUME_OVERLAP_MS) * speed * 0.9f).toInt().coerceAtMost(text.length)
+            if (estimate <= 0) return 0
+            return text.lastIndexOf(' ', estimate - 1) + 1
+        }
+
+        private const val RESUME_OVERLAP_MS = 1200L
+
+        private const val TAG = "TalkingEye"
+        private const val DIAGNOSTICS_ENABLED = false
+        private const val DIAG_CLIP_LABEL = "talkingeye-diagnostic"
+        private const val UTTERANCE_PREFIX = "talkingeye-"
+        private const val STARTED_AR = "NVDA يعمل الآن"
+        private const val STOPPED_AR = "NVDA يتوقف"
+        private const val STARTED_EN = "NVDA is on"
+        private const val STARTED_DE = "NVDA ist eingeschaltet"
+        private const val STOPPED_EN = "NVDA is off"
+        private const val STOPPED_DE = "NVDA ist ausgeschaltet"
+        private const val MAX_RECOVERY_ATTEMPTS = 3
+        private const val RECOVERY_WINDOW_MS = 30000L
+        private const val RETRY_DELAY_MS = 2000L
+        private const val INIT_TIMEOUT_MS = 6000L
+        private const val MAX_PENDING_UTTERANCES = 8
+        private const val SPEECH_PREFS_FILE = "gestures"
+        private const val KEY_ANDROID_TTS_ENGINE = "__pref_android_tts_engine"
+        private const val KEY_ANDROID_TTS_VOICE = "__pref_android_tts_voice"
     }
 }

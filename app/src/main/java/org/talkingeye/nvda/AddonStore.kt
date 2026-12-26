@@ -1,6 +1,7 @@
 package org.talkingeye.nvda
 
 import android.content.Context
+import android.net.ConnectivityManager
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONObject
@@ -24,6 +25,10 @@ import java.util.concurrent.Executors
  */
 internal object AddonStore {
 
+    private const val UPDATE_PREFS = "addon_updates"
+    private const val LAST_CHECK = "last_check"
+    private const val UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000L
+
     private val pool = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "addon-store")
     }
@@ -43,7 +48,7 @@ internal object AddonStore {
 
     /** The catalog URL for this build, built by Python from NVDA's own constants. */
     private fun catalogUrl(channel: String): String = module("addon_store")
-        .callAttr("catalog_url", channel, "ar")
+        .callAttr("catalog_url", channel)
         .toString()
 
     /**
@@ -55,6 +60,7 @@ internal object AddonStore {
     private fun catalogRows(
         channel: String,
         includeIncompatible: Boolean,
+        forUpdates: Boolean = false,
     ): Pair<JSONObject?, String?> {
         var connection: HttpURLConnection? = null
         return try {
@@ -72,9 +78,12 @@ internal object AddonStore {
                     ?: "Server returned status $code")
             } else {
                 val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val parsed = module("addon_store")
-                    .callAttr("parse_catalog_json", text, channel, includeIncompatible)
-                    .toString()
+                val store = module("addon_store")
+                val parsed = if (forUpdates) {
+                    store.callAttr("parse_update_catalog", text, channel)
+                } else {
+                    store.callAttr("parse_catalog_json", text, channel, includeIncompatible)
+                }.toString()
                 JSONObject(parsed) to null
             }
         } catch (problem: Throwable) {
@@ -164,43 +173,92 @@ internal object AddonStore {
         destination: File,
         callback: (String?) -> Unit,
     ) {
+        pool.execute { callback(install(url, expectedSha256, destination)) }
+    }
+
+    /**
+     * NVDA's look for add-on updates. The catalog has several megabytes, so it runs once a day,
+     * not on a metered connection, and only when there is an add-on that could be updated.
+     * [report] gets the name of the phrase to say.
+     */
+    fun checkForUpdates(context: Context, report: (String) -> Unit) {
+        val prefs = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong(LAST_CHECK, 0L) in 0 until UPDATE_INTERVAL_MS) return
+        val network = context.getSystemService(ConnectivityManager::class.java)
+        if (network?.activeNetwork == null || network.isActiveNetworkMetered) return
         pool.execute {
-            var error: String? = null
-            var connection: HttpURLConnection? = null
             try {
-                destination.parentFile?.mkdirs()
-                connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20000
-                    readTimeout = 120000
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "NVDA/2026.3.2 (Talking Eye Android port)")
+                val plan = JSONObject(module("addon_store").callAttr("update_plan").toString())
+                val channel = plan.getString("channel")
+                if (channel.isEmpty()) return@execute
+                val (rows, error) = catalogRows(channel, includeIncompatible = false, forUpdates = true)
+                if (rows == null) {
+                    DiagnosticLog.add("add-on updates: $error")
+                    return@execute
                 }
-                val code = connection.responseCode
-                if (code != HttpURLConnection.HTTP_OK) {
-                    error = localizedCtx()?.getString(R.string.addon_download_http_error, code)
-                        ?: "Could not download add-on, server returned status $code"
-                } else {
-                    connection.inputStream.use { input ->
-                        destination.outputStream().use { output -> input.copyTo(output, 65536) }
-                    }
-                    val result = module("addon_store")
-                        .callAttr("install_downloaded", destination.absolutePath, expectedSha256)
-                        .toString()
-                    if (result != "ok") error = result
+                prefs.edit().putLong(LAST_CHECK, now).apply()
+                val installed = module("addon_manager").callAttr("list_addons").toString()
+                val updates = JSONObject(
+                    module("addon_store").callAttr("store_tabs_json", installed, rows.toString()).toString(),
+                ).getJSONObject("tabs").getJSONArray("updatable")
+                DiagnosticLog.add("add-on updates: ${updates.length()}")
+                if (updates.length() == 0) return@execute
+                if (!plan.getBoolean("install")) {
+                    report("updatesAvailable")
+                    return@execute
                 }
+                var done = 0
+                for (index in 0 until updates.length()) {
+                    val addon = updates.getJSONObject(index)
+                    val file = File(context.cacheDir, "update-$index.nvda-addon")
+                    val problem = install(addon.getString("url"), addon.getString("sha256"), file)
+                    if (problem == null) done++ else DiagnosticLog.add("add-on update failed: $problem")
+                }
+                if (done > 0) report("updatesInstalled")
             } catch (problem: Throwable) {
-                error = localizedCtx()?.getString(R.string.addon_download_error, problem.toString())
-                    ?: ("Could not download add-on: " + problem)
-            } finally {
-                destination.delete()
-                try {
-                    connection?.disconnect()
-                } catch (ignored: Throwable) {
-                    // See above.
-                }
+                DiagnosticLog.add("add-on updates failed: $problem")
             }
-            callback(error)
         }
+    }
+
+    /** Download and install, blocking. Returns what went wrong, or null. */
+    private fun install(url: String, expectedSha256: String, destination: File): String? {
+        var error: String? = null
+        var connection: HttpURLConnection? = null
+        try {
+            destination.parentFile?.mkdirs()
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20000
+                readTimeout = 120000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "NVDA/2026.3.2 (Talking Eye Android port)")
+            }
+            val code = connection.responseCode
+            if (code != HttpURLConnection.HTTP_OK) {
+                error = localizedCtx()?.getString(R.string.addon_download_http_error, code)
+                    ?: "Could not download add-on, server returned status $code"
+            } else {
+                connection.inputStream.use { input ->
+                    destination.outputStream().use { output -> input.copyTo(output, 65536) }
+                }
+                val result = module("addon_store")
+                    .callAttr("install_downloaded", destination.absolutePath, expectedSha256)
+                    .toString()
+                if (result != "ok") error = result
+            }
+        } catch (problem: Throwable) {
+            error = localizedCtx()?.getString(R.string.addon_download_error, problem.toString())
+                ?: ("Could not download add-on: " + problem)
+        } finally {
+            destination.delete()
+            try {
+                connection?.disconnect()
+            } catch (ignored: Throwable) {
+                // See above.
+            }
+        }
+        return error
     }
 
     /** Enable or disable an installed add-on through addon_manager, off the UI thread. */

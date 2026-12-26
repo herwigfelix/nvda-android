@@ -325,14 +325,11 @@ object SpeechPanel {
 
         // 14. Trust the voice's language for characters and symbols.
         add(
-            SettingsControls.markNotAvailableYet(
+            SettingsControls.switchRow(
                 context,
-                SettingsControls.switchRow(
-                    context,
-                    context.getString(R.string.nvda_speech_trust_voice),
-                    draft.getBoolean("trustVoiceLanguage", true),
-                ) { draft.set("trustVoiceLanguage", it) },
-            ),
+                context.getString(R.string.nvda_speech_trust_voice),
+                draft.getBoolean("trustVoiceLanguage", true),
+            ) { draft.set("trustVoiceLanguage", it) },
         )
 
         // 15. Unicode normalization: default, enabled or disabled, as NVDA's feature flag.

@@ -44,6 +44,16 @@ def log(text):
 		pass
 
 
+def trace(text):
+	"""Something was spoken or played; see DiagnosticLog.trace."""
+	sink = _sink()
+	if sink is not None:
+		try:
+			sink.trace(str(text))
+		except Exception:
+			pass
+
+
 def log_throttled(key, text, interval=1.0):
 	"""Write at most one line per key per interval, with a count of what was held back."""
 	now = time.monotonic()

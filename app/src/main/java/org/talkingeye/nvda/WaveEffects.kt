@@ -17,6 +17,11 @@ object WaveEffects {
     private const val BOUNDARY_AMPLITUDE = 0.22
     private const val BOUNDARY_END_HZ = 330
     private const val BOUNDARY_START_HZ = 240
+    private const val STEP_START_HZ = 440
+    private const val STEP_END_HZ = 880
+
+    /** The loudest sample of a beep at 100, the same as in NVDA. */
+    private const val BEEP_PEAK = 14_000
 
     private val endBoundaryPcm: ByteArray by lazy {
         buildTonePcm(BOUNDARY_END_HZ, BOUNDARY_DURATION_MS, BOUNDARY_AMPLITUDE)
@@ -36,6 +41,47 @@ object WaveEffects {
             bitsPerSample = 16,
             synchronous = false,
         )
+
+    /** A short tick whose pitch climbs with the position, for a list the finger slides through. */
+    @JvmStatic
+    fun playStepTick(position: Int, count: Int): Boolean {
+        val share = position.toDouble() / (count - 1).coerceAtLeast(1)
+        return playPcm(
+            pcm = buildTonePcm(
+                (STEP_START_HZ + (STEP_END_HZ - STEP_START_HZ) * share).toInt(),
+                BOUNDARY_DURATION_MS,
+                BOUNDARY_AMPLITUDE,
+            ),
+            sampleRate = TONE_SAMPLE_RATE,
+            channels = 1,
+            bitsPerSample = 16,
+            synchronous = false,
+        )
+    }
+
+    /**
+     * NVDA's beep: a sine tone with its own volume for each side, from 0 to 100. The length is
+     * limited because a tone cannot be stopped.
+     */
+    @JvmStatic
+    fun beep(hz: Double, lengthMs: Int, left: Int, right: Int): Boolean {
+        val frames = TONE_SAMPLE_RATE * lengthMs.coerceIn(1, 2000) / 1000
+        // Fade in and out for 2 ms: a tone that starts at full volume clicks.
+        val fade = minOf(TONE_SAMPLE_RATE / 500, frames / 2).coerceAtLeast(1)
+        val volumes = intArrayOf(left.coerceIn(0, 100), right.coerceIn(0, 100))
+        val pcm = ByteArray(frames * 4)
+        for (i in 0 until frames) {
+            val envelope = minOf(1.0, i.toDouble() / fade, (frames - 1 - i).toDouble() / fade)
+            val wave = sin(2.0 * PI * hz * i / TONE_SAMPLE_RATE) * envelope * BEEP_PEAK
+            for (side in 0..1) {
+                val sample = (wave * volumes[side] / 100).toInt()
+                pcm[i * 4 + side * 2] = sample.toByte()
+                pcm[i * 4 + side * 2 + 1] = (sample shr 8).toByte()
+            }
+        }
+        DiagnosticLog.trace("beep ${hz.toInt()} Hz $lengthMs ms $left $right")
+        return playPcm(pcm, TONE_SAMPLE_RATE, channels = 2, bitsPerSample = 16, synchronous = false)
+    }
 
     private fun buildTonePcm(freqHz: Int, durationMs: Int, amplitude: Double): ByteArray {
         val sampleCount = ((TONE_SAMPLE_RATE * durationMs) / 1000).coerceAtLeast(1)
@@ -109,6 +155,8 @@ object WaveEffects {
                     DiagnosticLog.detailed("WaveEffects track not initialized state=${track.state}")
                     return@Runnable
                 }
+                AudioRouting.route(track)
+                AudioRouting.applyVolume(track, AudioRouting.soundGain())
                 track.play()
                 var offset = 0
                 while (offset < pcm.size) {

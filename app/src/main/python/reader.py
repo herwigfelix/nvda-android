@@ -8,6 +8,8 @@ import threading
 import traceback
 import types
 
+import _diag
+
 from java import jclass
 
 SpeechBridge = jclass("org.talkingeye.nvda.SpeechBridge")
@@ -110,8 +112,26 @@ class _AndroidLogHandler(logging.Handler):
 	VERBOSE_PREFIXES = ("reader", "addon_manager", "addon_store", "nvda_commands", "nvda_menu",
 		"android_menu", "nvda_android", "speech_settings", "nvda_settings_layout")
 
+	_last_error_sound = 0.0
+
+	def _play_error_sound(self):
+		"""NVDA's sound for a logged error, at most once a second."""
+		import time
+
+		import config
+
+		now = time.monotonic()
+		if now - self._last_error_sound < 1 or config.conf["featureFlag"]["playErrorSound"] != 1:
+			return
+		self._last_error_sound = now
+		import nvwave
+
+		nvwave.playWaveFile("waves/error.wav")
+
 	def emit(self, record):
 		try:
+			if _booted and record.levelno >= logging.ERROR:
+				self._play_error_sound()
 			name = record.name or ""
 			if name.split(".")[0] in self.VERBOSE_PREFIXES:
 				_log(self.format(record))
@@ -308,6 +328,10 @@ def _boot():
 	except Exception:
 		_log("audio sink state failed: " + traceback.format_exc())
 
+	import android_settings
+
+	android_settings.push()
+
 	# Add-ons load after the synthesizer is up, the way NVDA loads them at startup. This is what
 	# makes an installed add-on's global plugins actually run.
 	# The reader counts as booted from here on, because the synthesizer is up: an add-on that
@@ -377,6 +401,9 @@ def _boot():
 		_collect_addon_errors()
 	except Exception:
 		_log("global plugins failed: " + traceback.format_exc())
+	import android_remote
+
+	android_remote.start_if_wanted()
 
 
 def _report():
@@ -496,6 +523,7 @@ def speak_character(text, interrupt=True):
 
 		if interrupt:
 			speech.cancelSpeech()
+		_diag.trace(s)
 		lang = languageHandler.getLanguage() or "en"
 		norm_mode = _feature_flag_name(config.conf["speech"]["unicodeNormalization"])
 		report_norm = bool(config.conf["speech"]["reportNormalizedForCharacterNavigation"])
@@ -533,6 +561,7 @@ def on_focus(text, on_demand=False, interrupt=True):
 		# Anything new being announced ends a say all, the way NVDA stops reading when the reader
 		# moves or touches something else. Without this the loop kept speaking over the new focus.
 		_say_all_stop = True
+		_diag.trace(text)
 		lines.append(text)
 		if len(lines) > 50:
 			del lines[:-50]
@@ -755,6 +784,7 @@ def get_settings():
 		"scrollStepMode": "stage",
 		"announceDynamicChanges": True,
 		"singleTapNavBar": False,
+		"bottomActionBar": True,
 		"keyboardTypingMode": "lift_ime",
 		"passwordEchoStyle": "star",
 		"ocrLanguage": "auto",
@@ -784,6 +814,7 @@ def get_settings():
 		values["scrollStepMode"] = str(GesturePrefs.getScrollStepMode())
 		values["announceDynamicChanges"] = bool(GesturePrefs.getAnnounceDynamicChanges())
 		values["singleTapNavBar"] = bool(GesturePrefs.getSingleTapNavBar())
+		values["bottomActionBar"] = bool(GesturePrefs.getBottomActionBar())
 		values["keyboardTypingMode"] = str(GesturePrefs.getKeyboardTypingMode())
 		values["passwordEchoStyle"] = str(GesturePrefs.getPasswordEchoStyle())
 		values["ocrLanguage"] = str(GesturePrefs.getOcrLanguage())
@@ -906,6 +937,9 @@ def get_settings():
 		values.update(speech_settings.describe())
 	except Exception:
 		lines.append("ERROR: " + traceback.format_exc())
+	import android_settings
+
+	values.update(android_settings.values())
 	return json.dumps(values)
 
 
@@ -924,6 +958,22 @@ def _sync_python_log_level(level_key):
 	except Exception:
 		pass
 	return key
+
+
+# Settings outside android_settings that the service keeps a copy of.
+_PUSHED_SETTINGS = {
+	"language",
+	"volume",
+	"synth",
+	"keyboardLayout",
+	"speakCommandKeys",
+	"speechInterruptForCharacters",
+	"speechInterruptForEnter",
+	"allowSkimReadingInSayAll",
+	"beepForLowercaseWithCapslock",
+	"alertForSpellingErrors",
+	"multiPressTimeout",
+}
 
 
 def set_setting(name, value):
@@ -1030,6 +1080,7 @@ def set_setting(name, value):
 		"twoFingerDragScroll",
 		"announceDynamicChanges",
 		"singleTapNavBar",
+		"bottomActionBar",
 		"screenCurtain",
 		"speakNotificationSource",
 	):
@@ -1041,6 +1092,7 @@ def set_setting(name, value):
 			"twoFingerDragScroll": "setTwoFingerDragScroll",
 			"announceDynamicChanges": "setAnnounceDynamicChanges",
 			"singleTapNavBar": "setSingleTapNavBar",
+			"bottomActionBar": "setBottomActionBar",
 			"screenCurtain": "setScreenCurtain",
 			"speakNotificationSource": "setSpeakNotificationSource",
 		}
@@ -1049,6 +1101,8 @@ def set_setting(name, value):
 			getattr(prefs, setter_names[name])(bool(value))
 			if name == "screenCurtain":
 				jclass("org.talkingeye.nvda.ReaderService").notifyScreenCurtainChanged()
+			elif name == "bottomActionBar":
+				jclass("org.talkingeye.nvda.ReaderService").notifyBottomActionBarChanged()
 			elif name == "twoFingerDragScroll":
 				jclass("org.talkingeye.nvda.ReaderService").notifyServiceFlagsChanged()
 		except Exception:
@@ -1057,6 +1111,19 @@ def set_setting(name, value):
 		return "ok"
 	if not _booted:
 		return "not booted"
+	import android_settings
+
+	if android_settings.handles(name):
+		try:
+			result = android_settings.set_value(name, value)
+			if str(name).startswith("remote."):
+				import android_remote
+
+				android_remote.settings_changed()
+			return result
+		except Exception:
+			_log("set_setting(%s) failed: %s" % (name, traceback.format_exc()))
+			return "ERROR: " + traceback.format_exc()
 	try:
 		import config
 
@@ -1197,6 +1264,8 @@ def set_setting(name, value):
 		else:
 			return "unknown setting: " + str(name)
 		config.conf.save()
+		if name in _PUSHED_SETTINGS:
+			android_settings.push()
 		_log("set_setting(%s=%r) ok" % (name, value))
 		return "ok"
 	except Exception:
@@ -1267,20 +1336,24 @@ def get_symbol_levels():
 	return json.dumps(speech_settings.symbol_levels())
 
 
-_paused = False
+def _is_paused():
+	"""NVDA ends a pause by itself as soon as something new is spoken, so it is the one to ask."""
+	import speech
+
+	return speech.getState().isPaused
 
 
 def toggle_pause():
 	"""Pause or resume NVDA's speech, for the gesture that does it. Returns "paused" or "resumed"."""
-	global _paused
-	_paused = not _paused
+	paused = False
 	try:
 		import speech
 
-		speech.pauseSpeech(_paused)
+		paused = not _is_paused()
+		speech.pauseSpeech(paused)
 	except Exception:
 		_log("toggle_pause failed: " + traceback.format_exc())
-	return "paused" if _paused else "resumed"
+	return "paused" if paused else "resumed"
 
 
 def run_command(identifier):
@@ -1342,6 +1415,7 @@ def get_addon_restart_note():
 
 _say_all_stop = False
 _say_all_position = 0
+_say_all_piece = 0
 
 
 def cancel_speech():
@@ -1390,6 +1464,13 @@ def _sink_idle():
 		synth = synthDriverHandler.getSynth()
 		if synth is not None and getattr(synth, "name", "") == "androidTts":
 			return bool(synth.is_idle())
+		if synth is not None and getattr(synth, "name", "") == "espeak":
+			from synthDrivers import _espeak
+
+			# Before the first sample is computed nothing plays, but the text is still to come.
+			queue = _espeak.bgQueue
+			if queue is not None and queue.unfinished_tasks:
+				return False
 		return bool(nvwave.EspeakAudio.idle())
 	except Exception:
 		return True
@@ -1429,7 +1510,7 @@ def say_all(items):
 	this loop is the part NVDA owns: speak the piece, wait for it to be heard, move on, and stop
 	the moment the user interrupts. Returns a short account of how far it got.
 	"""
-	global _say_all_stop, _say_all_position
+	global _say_all_stop, _say_all_position, _say_all_piece
 	import time
 
 	try:
@@ -1439,7 +1520,9 @@ def say_all(items):
 
 		_log("say_all: unreadable list: " + traceback.format_exc())
 		return _l10n.tr("Invalid reading list", "قائمة القراءة غير صالحة")
-	texts = _split_say_all_pieces(pieces)
+	texts = [
+		(index, text) for index, piece in enumerate(pieces) for text in _split_say_all_pieces([piece])
+	]
 	if not texts:
 		import _l10n
 
@@ -1456,16 +1539,19 @@ def say_all(items):
 		import speech
 
 		with speech.allowOnDemandSpeech():
-			for text in texts:
+			for _say_all_piece, text in texts:
 				if _say_all_stop:
 					break
+				_diag.trace(text)
 				speech.speakMessage(text)
 				spoken += 1
 				_say_all_position = spoken
 				deadline = time.time() + 30
-				while not _sink_idle():
+				while _is_paused() or not _sink_idle():
 					if _say_all_stop:
 						break
+					if _is_paused():
+						deadline = time.time() + 30
 					if time.time() > deadline:
 						_log("say_all: sink did not drain, moving on")
 						break
@@ -1480,6 +1566,11 @@ def stop_say_all():
 	global _say_all_stop
 	_say_all_stop = True
 	return "ok"
+
+
+def say_all_piece():
+	"""Which of the caller's pieces say all is reading."""
+	return _say_all_piece
 
 
 def say_all_state():

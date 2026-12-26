@@ -157,10 +157,14 @@ internal class LogicalGranularityStepper {
             return false
         }
 
+        private fun multiLineBreak(): Boolean =
+            NvdaOptions.text("documentNavigation.paragraphStyle") == "multi_line_break"
+
         private fun newlineSpans(text: String, blankLineSeparated: Boolean): List<Span> {
             val result = ArrayList<Span>()
-            val regex = if (blankLineSeparated) {
-                Regex("(?:\\r?\\n){2,}|\\r?\\n")
+            // Paragraphs end at every line break, unless NVDA's paragraph style wants an empty line.
+            val regex = if (blankLineSeparated && multiLineBreak()) {
+                Regex("\\r?\\n(?:[ \\t]*\\r?\\n)+")
             } else {
                 Regex("\\r?\\n")
             }

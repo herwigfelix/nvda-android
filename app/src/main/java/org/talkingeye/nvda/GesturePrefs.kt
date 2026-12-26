@@ -20,6 +20,7 @@ internal object GesturePrefs {
     private const val KEY_SCROLL_STEP_MODE = "__pref_scroll_step_mode"
     private const val KEY_ANNOUNCE_DYNAMIC_CHANGES = "__pref_announce_dynamic_changes"
     private const val KEY_SINGLE_TAP_NAV_BAR = "__pref_single_tap_nav_bar"
+    private const val KEY_BOTTOM_ACTION_BAR = "__pref_bottom_action_bar"
     private const val KEY_SCREEN_CURTAIN = "__pref_screen_curtain"
     private const val KEY_KEYBOARD_TYPING_MODE = "__pref_keyboard_typing_mode"
     private const val KEY_PASSWORD_ECHO_STYLE = "__pref_password_echo_style"
@@ -72,7 +73,7 @@ internal object GesturePrefs {
         return DeviceStorage.prefs(context, FILE)
     }
 
-    private fun requireAppContext(): Context? = appContext
+    internal fun requireAppContext(): Context? = appContext
 
     fun touchLayout(context: Context): String {
         val raw = prefs(context).getString(KEY_TOUCH_LAYOUT, LAYOUT_TALKBACK).orEmpty()
@@ -178,6 +179,11 @@ internal object GesturePrefs {
 
     fun setSingleTapNavBar(context: Context, enabled: Boolean) =
         setBoolPref(context, KEY_SINGLE_TAP_NAV_BAR, enabled)
+
+    fun bottomActionBar(context: Context): Boolean = boolPref(context, KEY_BOTTOM_ACTION_BAR)
+
+    fun setBottomActionBar(context: Context, enabled: Boolean) =
+        setBoolPref(context, KEY_BOTTOM_ACTION_BAR, enabled)
 
     fun screenCurtain(context: Context): Boolean = boolPref(context, KEY_SCREEN_CURTAIN, default = false)
 
@@ -387,6 +393,14 @@ internal object GesturePrefs {
     }
 
     @JvmStatic
+    fun getBottomActionBar(): Boolean = requireAppContext()?.let { bottomActionBar(it) } ?: true
+
+    @JvmStatic
+    fun setBottomActionBar(enabled: Boolean) {
+        requireAppContext()?.let { setBottomActionBar(it, enabled) }
+    }
+
+    @JvmStatic
     fun getScreenCurtain(): Boolean = requireAppContext()?.let { screenCurtain(it) } ?: false
 
     @JvmStatic
@@ -492,10 +506,12 @@ internal object GesturePrefs {
             if (modeOverride != null) return modeOverride
             val globalOverride = p.getString("nvda:$gestureId", null)
             if (globalOverride != null) return globalOverride
+            if (gestureId in FOUR_FINGER_TAPS) p.getString("nvda:4finger_1tap", null)?.let { return it }
             return defaultCommand(LAYOUT_NVDA, mode, gestureId)
         }
         val stored = p.getString(gestureId, null)
         if (stored != null) return stored
+        if (gestureId in FOUR_FINGER_TAPS) p.getString("4finger_1tap", null)?.let { return it }
         return defaultCommand(LAYOUT_TALKBACK, mode, gestureId)
     }
 
@@ -549,9 +565,13 @@ internal object GesturePrefs {
     fun gesturesFor(context: Context, commandId: String): List<String> =
         GestureCatalog.gestures.filter { commandFor(context, it.id) == commandId }.map { it.id }
 
+    /** One gesture up to version 1.3; an assignment made back then still counts for both halves. */
+    private val FOUR_FINGER_TAPS = setOf("4finger_1tap_top", "4finger_1tap_bottom")
+
     private val ALIASES = mapOf(
         "TALKBACK_BREAKOUT" to "OPEN_NVDA_MENU",
         "PAUSE_FEEDBACK" to "PAUSE_OR_RESUME_FEEDBACK",
+        "MEDIA_CONTROL_OR_VOICE_INPUT" to "MEDIA_CONTROL",
     )
 
     private val MODE_SCOPED_GESTURES = setOf(
@@ -588,17 +608,19 @@ internal object GesturePrefs {
         "double_tap" to GestureCatalog.UNASSIGNED,
         "double_tap_hold" to GestureCatalog.UNASSIGNED,
         "2finger_1tap" to "PAUSE_OR_RESUME_FEEDBACK",
-        "2finger_2tap" to "OPEN_NVDA_MENU",
+        "2finger_2tap" to "MEDIA_CONTROL",
         "2finger_3tap" to "READ_FROM_CURRENT",
         "2finger_3tap_hold" to "TOGGLE_VOICE_FEEDBACK",
         "3finger_1tap" to "CYCLE_TOUCH_MODE",
-        "3finger_2tap" to "COPY",
+        "3finger_2tap" to "CYCLE_SPEECH_MODE",
         "3finger_2tap_hold" to "CUT",
-        "3finger_3tap" to "PASTE",
+        "3finger_3tap" to "TOGGLE_SCREEN_CURTAIN",
         "3finger_3tap_hold" to "CYCLE_TOUCH_LAYOUT",
         "3finger_swipe_up" to "SELECTED_SETTING_PREVIOUS_ACTION",
         "3finger_swipe_left" to "SELECT_PREVIOUS_SETTING",
         "3finger_swipe_right" to "SELECT_NEXT_SETTING",
+        "4finger_1tap_top" to "SCROLL_TO_TOP",
+        "4finger_1tap_bottom" to "SCROLL_TO_BOTTOM",
         "4finger_2tap_hold" to "ENABLE_PASS_THROUGH",
         "4finger_swipe_up" to "PREVIOUS_WINDOW",
         "4finger_swipe_down" to "NEXT_WINDOW",
@@ -623,6 +645,7 @@ internal object GesturePrefs {
         "PAUSE_OR_RESUME_FEEDBACK", "TOGGLE_VOICE_FEEDBACK", "CYCLE_SPEECH_MODE", "CYCLE_TOUCH_MODE",
         "CYCLE_TOUCH_LAYOUT", "SELECT_NEXT_SETTING", "SELECT_PREVIOUS_SETTING", "SELECTED_SETTING_NEXT_ACTION",
         "SELECTED_SETTING_PREVIOUS_ACTION", "SCROLL_FORWARD", "SCROLL_BACK", "SCROLL_UP", "SCROLL_DOWN",
+        "SCROLL_TO_TOP", "SCROLL_TO_BOTTOM",
         "SCROLL_LEFT", "SCROLL_RIGHT", "TOGGLE_SLOW_SCROLL_FORWARD", "TOGGLE_SLOW_SCROLL_BACKWARD",
         "HOME", "BACK", "OVERVIEW", "NOTIFICATIONS", "QUICK_SETTINGS",
         "ANNOUNCE_CURRENT_TIME_AND_DATE", "ANNOUNCE_BATTERY_STATE", "REPORT_FOCUS", "READ_CLIPBOARD",
@@ -632,5 +655,7 @@ internal object GesturePrefs {
         "REVIEW_PREV_LINE", "REVIEW_NEXT_LINE", "REVIEW_CURRENT_LINE", "REVIEW_CURRENT_WORD",
         "REVIEW_PREV_MODE", "REVIEW_NEXT_MODE", "ENABLE_PASS_THROUGH", "TOGGLE_SCREEN_CURTAIN",
         "OCR_CURRENT_ITEM", "OCR_SCREEN", "INSPECT_UI_TREE",
+        "MEDIA_CONTROL", "ALL_APPS", "LOCK_SCREEN", "TAKE_SCREENSHOT", "POWER_DIALOG",
+        "SPEECH_HISTORY_PREVIOUS", "SPEECH_HISTORY_NEXT", "PREVIOUS_LINK", "NEXT_LINK",
     )
 }

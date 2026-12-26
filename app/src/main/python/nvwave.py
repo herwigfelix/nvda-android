@@ -165,6 +165,18 @@ def _asBytes(data, size=None):
 		return b""
 
 
+def beep(hz, length, left=50, right=50):
+	"""A sine tone. The volumes are NVDA's, 0 to 100 for each side."""
+	jclass("org.talkingeye.nvda.WaveEffects").beep(float(hz), int(length), int(left), int(right))
+
+
+def output_devices():
+	"""[id, name] of every output Android can send NVDA to right now."""
+	import json
+
+	return json.loads(str(jclass("org.talkingeye.nvda.AudioRouting").devicesJson()))
+
+
 outputDevice = "android"
 
 
@@ -207,6 +219,7 @@ def playWaveFile(fileName=None, asynchronous=True, **kwargs):
 	"""Play a bundled NVDA PCM WAV file through Android's accessibility sonification stream."""
 	import wave
 
+	_diag.trace("wave %s" % (fileName,))
 	path = _resolve_wave_path(fileName)
 	if not path:
 		_diag.log("playWaveFile missing file: %r" % (fileName,))

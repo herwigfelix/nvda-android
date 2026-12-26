@@ -11,9 +11,12 @@ internal interface ReadingCallbacks {
     fun moveObject(forward: Boolean)
     fun moveGranularity(unit: String, forward: Boolean)
     fun moveHeading(forward: Boolean)
+    fun moveLink(forward: Boolean)
     fun moveControl(forward: Boolean)
     fun moveContainer(forward: Boolean)
     fun cycleWindow(forward: Boolean)
+    fun isInWebPage(): Boolean
+    fun moveWebElement(element: WebElement, forward: Boolean)
 }
 
 /**
@@ -34,9 +37,18 @@ internal class SettingsRing(
 
     private fun visibleSettings(): List<String> {
         val list = ArrayList<String>(ALL_SETTINGS.size)
+        // Which elements NVDA's Browse Mode settings want here. Headings and links exist in apps
+        // too, the others only in web pages.
+        val elements = NvdaOptions.list("virtualBuffers.browseModeTouchNavigationElements")
         for (item in ALL_SETTINGS) {
             if (item == MODE_ADJUST && !reading.canAdjustFocus()) continue
+            if (NvdaOptions.loaded && item == "headings" && WebElement.HEADING.id !in elements) continue
+            if (NvdaOptions.loaded && item == "links" && WebElement.LINK.id !in elements) continue
             list.add(item)
+            if (item == "links" && reading.isInWebPage()) {
+                elements.filter { it != WebElement.HEADING.id && it != WebElement.LINK.id }
+                    .mapTo(list) { WEB_PREFIX + it }
+            }
         }
         return list
     }
@@ -71,10 +83,18 @@ internal class SettingsRing(
             "characters", "words", "lines", "sentences", "paragraphs" ->
                 reading.moveGranularity(active, forward)
             "headings" -> reading.moveHeading(forward)
+            "links" -> reading.moveLink(forward)
             "controls" -> reading.moveControl(forward)
             "containers" -> reading.moveContainer(forward)
             "windows" -> reading.cycleWindow(forward)
-            else -> changeSpeechSetting(active, forward)
+            else -> {
+                val element = WebElement.byId(active.removePrefix(WEB_PREFIX))
+                if (active.startsWith(WEB_PREFIX) && element != null) {
+                    reading.moveWebElement(element, forward)
+                } else {
+                    changeSpeechSetting(active, forward)
+                }
+            }
         }
     }
 
@@ -138,6 +158,10 @@ internal class SettingsRing(
         currentId = list[nextIndex]
         Log.i("TalkingEye", "ring select -> " + currentId)
         DiagnosticLog.info("ring select -> " + currentId)
+        if (currentId.startsWith(WEB_PREFIX)) {
+            speak(NvdaOptions.phrase("elements." + currentId.removePrefix(WEB_PREFIX)))
+            return
+        }
         if (currentId in NAVIGATION_MODES) {
             speak(label(currentId))
             return
@@ -213,6 +237,7 @@ internal class SettingsRing(
             "sentences" -> R.string.ring_unit_sentences
             "paragraphs" -> R.string.ring_unit_paragraphs
             "headings" -> R.string.ring_unit_headings
+            "links" -> R.string.ring_unit_links
             "controls" -> R.string.ring_unit_controls
             "containers" -> R.string.ring_unit_containers
             "windows" -> R.string.ring_unit_windows
@@ -241,6 +266,7 @@ internal class SettingsRing(
 
     companion object {
         private const val STEP = 5
+        private const val WEB_PREFIX = "web:"
         private const val MODE_DEFAULT = "default"
         private const val MODE_ADJUST = "adjust"
 
@@ -253,6 +279,7 @@ internal class SettingsRing(
             "sentences",
             "paragraphs",
             "headings",
+            "links",
             "controls",
             "containers",
             "windows",
@@ -267,6 +294,7 @@ internal class SettingsRing(
             "sentences",
             "paragraphs",
             "headings",
+            "links",
             "controls",
             "containers",
             "windows",

@@ -673,6 +673,7 @@ class SettingsActivity : AppCompatActivity() {
                     when (kind) {
                         "section" -> openSection(target)
                         "command" -> runCommand(target)
+                        "link" -> openDocumentation(target)
                         "info" -> say(runModule("get_about"))
                         else -> say(sentence)
                     }
@@ -706,14 +707,16 @@ class SettingsActivity : AppCompatActivity() {
                 startActivity(android.content.Intent(this, org.talkingeye.nvda.settings.PreferencesScreen::class.java))
                 return
             }
-            "settings_general", "settings_speech", "settings_privacy", "settings_keyboard", "settings_touch" -> {
-                val category = when (section) {
-                    "settings_general" -> "general"
-                    "settings_speech" -> "speech"
-                    "settings_privacy" -> "privacy_security"
-                    "settings_touch" -> "touch_interaction"
-                    else -> "keyboard"
-                }
+            "update" -> {
+                UpdateActivity.check(this)
+                return
+            }
+            "update_pending" -> {
+                UpdateActivity.showPending(this)
+                return
+            }
+            in SETTINGS_CATEGORIES -> {
+                val category = SETTINGS_CATEGORIES.getValue(section)
                 startActivity(
                     android.content.Intent(this, org.talkingeye.nvda.settings.NvdaSettingsActivity::class.java)
                         .putExtra(org.talkingeye.nvda.settings.NvdaSettingsActivity.EXTRA_CATEGORY, category),
@@ -725,6 +728,16 @@ class SettingsActivity : AppCompatActivity() {
         val intent = android.content.Intent(this, SettingsActivity::class.java)
         intent.putExtra(EXTRA_SECTION, section)
         startActivity(intent)
+    }
+
+    private fun openDocumentation(page: String) {
+        try {
+            val url = com.chaquo.python.Python.getInstance().getModule("nvda_menu")
+                .callAttr("documentation_url", page).toString()
+            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        } catch (problem: Throwable) {
+            Toast.makeText(this, problem.toString(), Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun runCommand(commandId: String) {
@@ -1366,6 +1379,26 @@ class SettingsActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SECTION = "section"
+
+        /** The menu's items for single categories, to the category each one opens. */
+        private val SETTINGS_CATEGORIES = mapOf(
+            "settings_general" to "general",
+            "settings_speech" to "speech",
+            "settings_audio" to "audio",
+            "settings_vision" to "vision",
+            "settings_magnifier" to "magnifier",
+            "settings_privacy" to "privacy_security",
+            "settings_keyboard" to "keyboard",
+            "settings_mouse" to "mouse",
+            "settings_touch" to "touch_interaction",
+            "settings_review" to "review_cursor",
+            "settings_object" to "object_presentation",
+            "settings_browse" to "browse_mode",
+            "settings_formatting" to "document_formatting",
+            "settings_navigation" to "document_navigation",
+            "settings_remote" to "remote_access",
+            "settings_advanced" to "advanced",
+        )
         const val SECTION_SPEECH = "speech"
         const val SECTION_KEYBOARD = "keyboard"
         const val SECTION_GESTURES = "gestures"

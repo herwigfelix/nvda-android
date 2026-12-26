@@ -1,4 +1,4 @@
-Talking Eye NVDA — a port of NVDA to Android (unfinished)
+NVDA for Android — a port of NVDA to Android (unfinished)
 ====================================================
 (Arabic version: README.ar.md)
 
@@ -6,13 +6,26 @@ What this is, in two lines: a screen reader for Android, built by putting NVDA 2
 embedded Python and replacing everything Windows-specific with an Android equivalent. It works and
 it is usable, and it is not finished.
 
+This is a fork of https://github.com/amirudinebrelle/nvda-android, which did the port. It adds, among
+other things, the action bar at the bottom edge, German, most of NVDA's settings, and updates. It is
+not made or endorsed by NV Access; please do not report its problems to them.
+
+Installing and updating
+-----------------------
+Download the APK from https://github.com/herwigfelix/nvda-android/releases, install it and turn NVDA on
+in the phone's accessibility settings. Keep another screen reader installed while NVDA is in beta.
+After that NVDA looks for a new version once a day, as on the computer, and asks before it downloads
+and before it installs one. The NVDA menu has "Check for update" under Help, and the two switches are
+in the General settings. Only the list of releases is fetched from GitHub; nothing about you is sent.
+Android asks once whether NVDA may install apps.
+
 Status you must know before you build it
 ----------------------------------------
 - This is an unfinished port. What is here is what one person was able to port.
 - It has only ever been built and run on two Galaxy A14 phones, on Android 13 and Android 15.
   Nobody has built it anywhere else. The first build on your machine may need small fixes in the
   native library paths and the Gradle settings, and that is expected, not your mistake.
-- Nobody is maintaining it. No one is obliged to answer an issue, fix a bug or accept a change.
+- No one is obliged to answer an issue, fix a bug or accept a change.
 
 How to build it
 ---------------
@@ -21,41 +34,72 @@ Toolchain it was written against: AGP 9.3.1, Gradle 9.6.1, Kotlin 2.3.21, Chaquo
 Python 3.13, compileSdk 36, minSdk 26, and the arm64-v8a architecture only. No NDK and no CMake are
 needed: the eSpeak NG library is already in app/src/main/jniLibs/arm64-v8a and its data is already
 in app/src/main/assets/espeak-ng-data.
-There is no signing key here. A release build needs your own; without a release.properties file the
-build is a debug build.
+There is no signing key here. A release build needs your own, described in a release.properties file
+(storeFile, storePassword, keyAlias, keyPassword) that stays out of git.
+  ./build-release.sh            runs the unit tests and puts a signed APK in releases/
+  ./build-release.sh --debug    the same with the debug APK
+Set NVDA_BUILD_ROOT to a folder on another disk to keep Gradle's cache and the intermediate files,
+several gigabytes, off this one.
+To publish a version, raise versionCode and versionName in app/build.gradle.kts and push a tag "v" plus
+the versionName. .github/workflows/release.yml builds, signs and publishes it.
 After installing, enable the app as a screen reader in the phone's accessibility settings.
 
 What works today
 ----------------
 - A complete touch screen reader: touch exploration, focus that follows the finger, and gestures it
   does not use are passed through to the system instead of being swallowed.
-- 58 commands, every one of them assignable to a gesture.
+- An action bar at the bottom edge, as in TalkOver: put a finger on the middle of the bottom edge,
+  pull it up, and Cancel, Back, Home, Recent apps, Notifications and Quick settings are spoken one
+  after the other; lifting the finger runs the last one spoken. On the lock screen it offers only
+  Back. It can be turned off under Touch Interaction. On Android 8 to 10 rest the finger on the
+  edge for a moment before pulling, because Android would take a quick pull for a swipe up.
+- Tapping with several fingers, the same in both gesture layouts: two fingers once pauses and resumes
+  speech, twice plays or pauses media and answers or ends a call; three fingers twice changes the
+  speech mode, three times switches the screen curtain; four fingers once in the upper or lower half
+  of the screen scrolls to the very top or bottom (before Android 12 always to the top).
+- 93 commands, every one of them assignable to a gesture. Among them a speech history, links, all
+  apps, lock screen, screenshot, the power menu, and play or pause and answer or end a call.
+- Links are announced and have their own reading control, where the app marks them as links:
+  Chrome and other WebView pages do, and texts that are one whole link.
+- The interface and the announcements in English, Arabic and German.
 - Continuous reading with a real stop, caret and selection announcements, and a review cursor with
   three modes.
 - Five reading and reporting commands: current focus, clipboard, copy last spoken, current line,
   current selection.
 - The add-on manager and the add-on store: install, update, disable, enable, remove, and an
   add-on's own item appearing in the NVDA menu's Tools submenu.
-- NVDA's settings window with its 21 categories in NVDA's order, with the Speech and Keyboard
-  panels working and the rest listed honestly.
+- NVDA's settings window with its categories in NVDA's order. All of them work except Braille,
+  Math and Input Composition, which say why. A setting that Android gives no way to follow is left
+  out, and a note at the end of the panel names it.
+- Web pages: landmarks, lists, tables with headers and coordinates, quotes and clickable elements
+  are announced as Document Formatting says. The settings ring jumps by the elements chosen under
+  Browse Mode.
+- A connected keyboard: NVDA's desktop and laptop commands, browse mode and focus mode with the
+  single letter keys, skim reading in say all.
+- The magnifier, on Android's own magnification, and the highlight of the navigator object.
+- Fonts, colors, alignment and spelling errors, where an app passes them on.
+- Progress bar beeps, mouse tracking with audio coordinates, audio ducking, the choice of the output
+  device, and moving NVDA to one side.
+- Remote Access with the protocol of NVDA's own, in both directions. A server with a certificate of
+  its own is used only after its fingerprint was accepted.
 - A log file inside the app's private storage, and an explicit «تصدير السجل» item that copies it to
   the Download folder when the user asks for it.
 
 What does not work, and is not here
 -----------------------------------
 - Braille. There is no display transport and no braille output path.
-- Browse mode and web navigation.
-- Document formatting and document navigation.
-- Reporting the formatting of the focused element: headings, links and lists are not announced, and
-  links in particular cannot be detected reliably from Android's accessibility API.
+- Reading math. It needs MathCAT, which is not part of this port.
+- What Android does not tell a screen reader: pages, line numbers, line spacing, styles, comments
+  and tracked changes, shortcut keys, and keys that other apps send.
+- Moving other apps to one side, and color filters for the magnifier. Android has filters of its own.
+- A link in the middle of a longer text in an app is not announced, because the whole text is one
+  element.
 - Add-ons whose work depends on Windows interfaces: they install and appear, and the part that needs
   a Windows interface does nothing. A synthesizer add-on cannot work at all: Windows synthesizers
   need a DLL loaded through NVDA's Windows helper, most open Windows dialogs, some use COM, and none
   of that exists here.
 - Only two voices exist: the bundled eSpeak NG, and the phone's own text-to-speech engine.
-- Object presentation, configuration profiles, remote access, math, the magnifier and input help.
-- In the settings window, every category that says «لم يُنقل بعد» is exactly one of the unported
-  ones above. Nothing there is a fake control.
+- Configuration profiles and input help.
 - On Android 13 and older, TalkBack's back-and-forth two-direction gestures cannot be recognised,
   because Android only gives an app the raw touch stream from Android 14 onwards.
 

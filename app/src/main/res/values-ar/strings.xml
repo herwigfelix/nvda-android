@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Talking Eye NVDA</string>
+    <string name="app_name">NVDA</string>
 
     <string name="save_report_button">حفظ تقرير التشخيص</string>
     <string name="report_saved">تم حفظ التقرير</string>

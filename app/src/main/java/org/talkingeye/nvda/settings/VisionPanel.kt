@@ -7,7 +7,7 @@ import org.talkingeye.nvda.GesturePrefs
 import org.talkingeye.nvda.R
 
 /**
- * NVDA's Vision panel: hosts Screen Curtain (and future visual assistance controls).
+ * NVDA's Vision panel: the screen curtain and the highlighter.
  */
 object VisionPanel {
 
@@ -30,6 +30,7 @@ object VisionPanel {
             ),
         )
 
+        OptionPanel.fill(column, draft, "vision")
         return column
     }
 }

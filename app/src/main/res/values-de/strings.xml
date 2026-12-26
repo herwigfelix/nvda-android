@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NVDA</string>
+
+    <string name="save_report_button">Diagnosebericht speichern</string>
+    <string name="report_saved">Bericht gespeichert</string>
+    <string name="report_save_failed">Der Bericht konnte nicht gespeichert werden</string>
+    <string name="report_save_unsupported">Dieses Gerät unterstützt den Speicherdialog nicht</string>
+</resources>

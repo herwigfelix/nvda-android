@@ -144,9 +144,51 @@ def _sentence_spans(text):
 	return spans or [(0, length)]
 
 
+def _line_spans(text):
+	"""Lines, none longer than NVDA's maximum number of characters on one line."""
+	limit = 100
+	try:
+		import config
+
+		limit = int(config.conf["virtualBuffers"]["maxLineLength"])
+	except Exception:
+		pass
+	spans = []
+	for start, end in _split_spans(text, "\n"):
+		while end - start > limit:
+			cut = text.rfind(" ", start + 1, start + limit + 1)
+			cut = cut if cut > start else start + limit
+			spans.append((start, cut))
+			start = cut
+			while start < end and text[start].isspace():
+				start += 1
+		if start < end:
+			spans.append((start, end))
+	return spans or [(0, len(text))]
+
+
+def _split_spans(text, separator):
+	spans = []
+	start = 0
+	for part in text.split(separator):
+		if part.strip():
+			spans.append((start, start + len(part)))
+		start += len(part) + len(separator)
+	return spans
+
+
 def _paragraph_spans(text):
 	if not text:
 		return []
+	try:
+		import config
+		from config.featureFlagEnums import ParagraphNavigationFlag
+
+		style = config.conf["documentNavigation"]["paragraphStyle"].calculated()
+		if style == ParagraphNavigationFlag.MULTI_LINE_BREAK:
+			return _split_spans(text, "\n\n") or [(0, len(text))]
+	except Exception:
+		pass
 	spans = []
 	start = 0
 	length = len(text)
@@ -165,6 +207,8 @@ def _spans_for_unit(text, unit):
 		return _sentence_spans(text)
 	if unit == "paragraph":
 		return _paragraph_spans(text)
+	if unit == "line":
+		return _line_spans(text)
 	return [(0, len(text))]
 
 
@@ -187,6 +231,19 @@ def set_piece(index):
 		return
 	_piece = min(max(int(index), 0), len(_pieces) - 1)
 	_offset = 0
+
+
+def set_offset(text, offset):
+	"""Follow the system caret: go to the piece that holds the field's text."""
+	global _piece, _offset
+	for index, piece in enumerate(_pieces):
+		start = piece.find(text) if text else -1
+		if start >= 0:
+			_piece = index
+			_offset = start + int(offset)
+			_clamp()
+			return True
+	return False
 
 
 def move(unit, forward=True):
@@ -240,7 +297,7 @@ def move(unit, forward=True):
 					pos -= 1
 				start, _ = _word_bounds(prev_text, pos)
 				_offset = start
-	elif unit in ("sentence", "paragraph"):
+	elif unit in ("line", "sentence", "paragraph"):
 		spans = _spans_for_unit(text, unit)
 		idx = _span_index_at(spans, _offset)
 		if forward:
@@ -257,15 +314,6 @@ def move(unit, forward=True):
 				_piece -= 1
 				prev_spans = _spans_for_unit(_current_piece(), unit)
 				_offset = prev_spans[-1][0] if prev_spans else 0
-	else:
-		if forward:
-			if _piece + 1 < len(_pieces):
-				_piece += 1
-				_offset = 0
-		else:
-			if _piece > 0:
-				_piece -= 1
-				_offset = 0
 
 	_clamp()
 	_last_report = report(unit)
@@ -283,9 +331,7 @@ def report(unit="character"):
 	if unit == "word":
 		start, end = _word_bounds(text, _offset)
 		shown = text[start:end]
-	elif unit == "line":
-		shown = text
-	elif unit in ("sentence", "paragraph"):
+	elif unit in ("line", "sentence", "paragraph"):
 		spans = _spans_for_unit(text, unit)
 		idx = _span_index_at(spans, _offset)
 		start, end = spans[idx]
@@ -299,5 +345,5 @@ def report(unit="character"):
 
 
 def report_current():
-	"""NVDA's "current line in review": the whole piece the cursor sits in."""
+	"""NVDA's "current line in review"."""
 	return report("line")

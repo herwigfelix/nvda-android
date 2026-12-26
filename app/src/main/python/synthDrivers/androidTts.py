@@ -153,6 +153,12 @@ class SynthDriver(synthDriverHandler.SynthDriver):
 		except Exception:
 			_reportFailure(traceback.format_exc().splitlines()[-1])
 
+	def pause(self, switch):
+		try:
+			SpeechBridge.pause(bool(switch))
+		except Exception:
+			_reportFailure(traceback.format_exc().splitlines()[-1])
+
 	def _get_voice(self):
 		current = str(SpeechBridge.getCurrentVoice() or self._voice or "default")
 		voices = self.availableVoices

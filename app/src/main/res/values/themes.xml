@@ -6,4 +6,10 @@
   </style>
 
   <style name="AppTheme" parent="Base.AppTheme" />
+
+  <!-- Only its dialogs are seen, over whatever the user is doing. -->
+  <style name="UpdateTheme" parent="AppTheme">
+    <item name="android:windowIsTranslucent">true</item>
+    <item name="android:windowBackground">@android:color/transparent</item>
+  </style>
 </resources>

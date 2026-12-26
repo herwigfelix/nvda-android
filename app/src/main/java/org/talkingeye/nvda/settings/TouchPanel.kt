@@ -169,6 +169,16 @@ object TouchPanel {
             },
         )
 
+        add(
+            SettingsControls.switchRow(
+                context,
+                context.getString(R.string.nvda_touch_bottom_action_bar),
+                draft.getBoolean("bottomActionBar", GesturePrefs.bottomActionBar(context)),
+            ) { checked ->
+                draft.set("bottomActionBar", checked)
+            },
+        )
+
         val currentKeyboardTypingMode = draft.getString(
             "keyboardTypingMode",
             GesturePrefs.keyboardTypingMode(context),

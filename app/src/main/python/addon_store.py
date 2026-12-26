@@ -55,12 +55,55 @@ def _format_version(value):
 	return "%d.%d" % (year, major)
 
 
-def catalog_url(channel="stable", lang="ar"):
-	"""The catalog URL NVDA would fetch for this build."""
+def catalog_url(channel="stable", lang=None):
+	"""The catalog URL NVDA would fetch for this build, in the reader's language by default."""
 	import addonAPIVersion
 
+	lang = lang or _l10n.current_language()
+
 	year, major, minor = addonAPIVersion.CURRENT
-	return "%s/%s/%s/%d.%d.%d.json" % (BASE_URL, lang, channel, year, major, minor)
+	return "%s/%s/%s/%d.%d.%d.json" % (_base_url(), lang, channel, year, major, minor)
+
+
+def _base_url():
+	"""The mirror server from the settings, or NVDA's own server."""
+	import config
+
+	return str(config.conf["addonStore"]["baseServerURL"]).strip().rstrip("/") or BASE_URL
+
+
+_UPDATE_CHANNELS = {
+	# UpdateChannel in NVDA: the catalog to fetch, and which of its channels count.
+	0: ("stable", ("stable",)),
+	1: ("all", CHANNELS),
+	3: ("stable", ("stable",)),
+	4: ("all", ("beta", "dev")),
+	5: ("beta", ("beta",)),
+	6: ("dev", ("dev",)),
+}
+
+
+def update_plan():
+	"""What the daily look for updates has to do, as JSON. An empty channel means nothing."""
+	import addon_manager
+	import config
+
+	conf = config.conf["addonStore"]
+	catalog, _channels = _UPDATE_CHANNELS.get(int(conf["defaultUpdateChannel"]), ("", ()))
+	mode = str(conf["automaticUpdates"])
+	installed = json.loads(addon_manager.list_addons()).get("addons")
+	if mode == "disabled" or not installed:
+		catalog = ""
+	return json.dumps({"channel": catalog, "install": mode == "update"})
+
+
+def parse_update_catalog(text, channel):
+	"""The catalog for the look for updates, without the channels the user does not want."""
+	import config
+
+	wanted = _UPDATE_CHANNELS[int(config.conf["addonStore"]["defaultUpdateChannel"])][1]
+	entries = [entry for entry in json.loads(text) if (entry.get("channel") or channel) in wanted]
+	return parse_catalog_json(json.dumps(entries), channel)
 
 
 def current_versions():

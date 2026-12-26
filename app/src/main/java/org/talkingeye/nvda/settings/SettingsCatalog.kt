@@ -25,6 +25,9 @@ enum class PanelKind {
     TOUCH,
     OCR,
     ANDROID,
+
+    /** Drawn by [OptionPanel] from the description in python/android_settings.py. */
+    OPTIONS,
 }
 
 /**
@@ -46,12 +49,10 @@ data class SettingsCategory(
 )
 
 /**
- * The 21 categories of NVDA's settings window, in NVDA's own order.
+ * The categories of NVDA's settings window, in NVDA's own order.
  *
- * Only Speech and Keyboard are ported. Everything else keeps its place in the list and
- * explains itself with the reason the spec records; no panel is invented for it. The
- * add-on store window is a separate NVDA window, not a settings category, so its category
- * keeps the spec's "not ported" status (update channel and update notifications).
+ * Braille, math and input composition keep their place in the list and say why they are empty;
+ * no panel is invented for them.
  */
 object SettingsCatalog {
 
@@ -86,9 +87,9 @@ object SettingsCatalog {
             "audio",
             R.string.nvda_category_audio,
             "Audio",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_audio,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "privacy_security",
@@ -110,9 +111,9 @@ object SettingsCatalog {
             "magnifier",
             R.string.nvda_category_magnifier,
             "Magnifier",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_magnifier,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "keyboard",
@@ -126,9 +127,9 @@ object SettingsCatalog {
             "mouse",
             R.string.nvda_category_mouse,
             "Mouse",
-            CategoryStatus.NOT_APPLICABLE,
-            R.string.nvda_reason_mouse,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "touch_interaction",
@@ -142,17 +143,17 @@ object SettingsCatalog {
             "review_cursor",
             R.string.nvda_category_review_cursor,
             "Review Cursor",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_review_cursor,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "object_presentation",
             R.string.nvda_category_object_presentation,
             "Object Presentation",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_object_presentation,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "input_composition",
@@ -166,25 +167,25 @@ object SettingsCatalog {
             "browse_mode",
             R.string.nvda_category_browse_mode,
             "Browse mode",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_browse_mode,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "document_formatting",
             R.string.nvda_category_document_formatting,
             "Document formatting",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_document_formatting,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "document_navigation",
             R.string.nvda_category_document_navigation,
             "Document Navigation",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_document_navigation,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "math",
@@ -198,17 +199,17 @@ object SettingsCatalog {
             "addon_store",
             R.string.nvda_category_addon_store,
             "&Add-on store...",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_addon_store,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "remote_access",
             R.string.nvda_category_remote_access,
             "Remote Access",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_remote_access,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "windows_ocr",
@@ -222,9 +223,9 @@ object SettingsCatalog {
             "advanced",
             R.string.nvda_category_advanced,
             "Advanced",
-            CategoryStatus.NOT_PORTED,
-            R.string.nvda_reason_advanced,
-            PanelKind.NONE,
+            CategoryStatus.PORTED,
+            null,
+            PanelKind.OPTIONS,
         ),
         SettingsCategory(
             "android",

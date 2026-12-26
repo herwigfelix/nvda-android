@@ -12,6 +12,7 @@ import _l10n
 
 # Every item: id, en_title, ar_title, depth, kind, target, en_reason, ar_reason.
 # kind is one of: section (open a screen here), command (run a command), info (speak something),
+# link (open a page of NVDA's documentation in the browser),
 # unavailable (say why), header (a group title).
 ITEMS = [
 	("menu", "NVDA Menu", "قائمة NVDA", 0, "header", "", "", ""),
@@ -25,33 +26,25 @@ ITEMS = [
 	("settings_braille", "Braille", "الخط البارز Braille", 2, "unavailable", "",
 		"Braille output and input are not supported in this Android port.",
 		"لا يوجد دعم برايل في هذا المنفذ"),
-	("settings_mouse", "Mouse", "الفأرة", 2, "unavailable", "",
-		"Android has no desktop mouse; touch exploration is handled by the reader service.",
-		"لا فأرة في أندرويد، واللمس يعالجه قارئ الشاشة نفسه"),
-	("settings_review", "Review Cursor", "مؤشّر الاستعراض", 2, "unavailable", "",
-		"Review cursor settings follow Android accessibility tree navigation here.",
-		"مؤشّر استعراض NVDA لم يُنقل؛ التنقل هنا على شجرة إمكانية الوصول في أندرويد"),
-	("settings_object", "Object Presentation", "عرض الكائن", 2, "unavailable", "",
-		"Object role and state announcements are built natively in Kotlin.",
-		"إعدادات عرض الكائن تخصّ ما ينطقه NVDA عن الأدوار والحالات، ولم تُنقل بعد"),
-	("settings_browse", "Browse Mode", "نمط التصفح", 2, "unavailable", "",
-		"Browse mode for desktop web browsers is not ported yet.",
-		"نمط التصفح خاص بمتصفحات الويب على الحاسوب، ولا مقابل له هنا"),
-	("settings_formatting", "Document Formatting", "تنسيق المستند", 2, "unavailable", "",
-		"Document formatting requires a desktop document model not present here.",
-		"الإعلان عن التنسيق يحتاج مستندات مكتبية، وهي خارج نطاق هذا المنفذ"),
-	("settings_audio", "Audio", "الصوت", 2, "unavailable", "",
-		"Audio ducking and device selection are not ported; audio goes straight to AudioTrack.",
-		"خفض الأصوات الأخرى عند النُطق غير منقول؛ مخرج الصوت هنا مباشر إلى AudioTrack"),
+	("settings_mouse", "Mouse", "الفأرة", 2, "section", "settings_mouse", "", ""),
+	("settings_review", "Review Cursor", "مؤشّر الاستعراض", 2, "section", "settings_review", "", ""),
+	("settings_object", "Object Presentation", "عرض الكائن", 2, "section", "settings_object", "", ""),
+	("settings_browse", "Browse Mode", "نمط التصفح", 2, "section", "settings_browse", "", ""),
+	("settings_formatting", "Document Formatting", "تنسيق المستند", 2, "section", "settings_formatting", "", ""),
+	("settings_navigation", "Document Navigation", "التنقل في المستند", 2, "section", "settings_navigation", "", ""),
+	("settings_audio", "Audio", "الصوت", 2, "section", "settings_audio", "", ""),
+	("settings_vision", "Vision", "الرؤية", 2, "section", "settings_vision", "", ""),
+	("settings_magnifier", "Magnifier", "المكبّر", 2, "section", "settings_magnifier", "", ""),
 	("settings_touch", "Touch Interaction", "التفاعل باللمس", 2, "section", "settings_touch", "", ""),
-	("settings_advanced", "Advanced", "متقدم", 2, "unavailable", "",
-		"Advanced experimental NVDA settings are not ported.",
-		"الإعدادات المتقدمة في NVDA تخصّ التصحيح والتجارب، ولم تُنقل"),
+	("settings_advanced", "Advanced", "متقدم", 2, "section", "settings_advanced", "", ""),
+	("settings_remote", "Remote Access", "الوصول عن بعد", 2, "section", "settings_remote", "", ""),
 	("settings_addonstore", "Add-on store", "مستودع الإضافات", 2, "section", "store", "", ""),
 
 	("tools", "Tools", "أدوات", 1, "header", "", "", ""),
 	("tools_log", "View log", "سجل التقارير", 2, "section", "report", "", ""),
 	("tools_exportlog", "Export log", "تصدير السجل", 2, "command", "EXPORT_LOG", "", ""),
+	("tools_remote", "Remote Access: connect or disconnect", "الوصول عن بعد: الاتصال أو قطع الاتصال", 2, "command", "REMOTE_TOGGLE_CONNECTION", "", ""),
+	("tools_remote_control", "Remote Access: control the other computer or this phone", "الوصول عن بعد: التحكم في الجهاز الآخر أو في هذا الهاتف", 2, "command", "REMOTE_TOGGLE_CONTROL", "", ""),
 	("tools_addons", "Manage add-ons", "مدير الإضافات", 2, "section", "addons", "", ""),
 	("tools_saveconfig", "Save configuration", "حفظ التعديلات", 2, "command", "SAVE_CONFIGURATION", "", ""),
 	("tools_braillekb", "Braille Keyboard", "لوحة مفاتيح برايل", 2, "unavailable", "",
@@ -65,14 +58,14 @@ ITEMS = [
 		"لا يخرج التطبيق نفسه؛ أوقف قارئ الشاشة من إعدادات إمكانية الوصول"),
 
 	("help", "Help", "مساعدة", 1, "header", "", "", ""),
-	("help_guide", "User Guide", "دليل الاستخدام", 2, "unavailable", "",
-		"Desktop User Guide HTML pages are not bundled in the Android APK.",
-		"دليل الاستخدام ملف صفحات على الحاسوب، ولم يُضمَّن في التطبيق"),
+	("help_guide", "User Guide", "دليل الاستخدام", 2, "link", "userGuide.html", "", ""),
 	("help_commands", "Commands Quick Reference", "قائمة مفاتيح الاختصار", 2, "section", "gestures", "", ""),
-	("help_whatsnew", "What's New", "سجلّ المستجدات", 2, "unavailable", "",
-		"Release notes are not bundled in this APK.",
-		"لم يُضمَّن سجلّ المستجدات في التطبيق"),
+	("help_whatsnew", "What's New", "سجلّ المستجدات", 2, "link", "changes.html", "", ""),
+	("help_update", "&Check for update...", "البحث عن التحديثات...", 2, "section", "update", "", ""),
 	("help_about", "About", "نبذة عن البرنامج", 2, "info", "about", "", ""),
+
+	# Only there while an update is downloaded and not installed, see menu().
+	("install_pending", "Install pending &update", "تنصيب التحديث المعلق", 1, "section", "update_pending", "", ""),
 ]
 
 
@@ -80,10 +73,12 @@ def menu():
 	"""The whole menu as a flat list with a depth, so a phone screen can draw it in order."""
 	items = []
 	for identifier, en_title, ar_title, depth, kind, target, en_reason, ar_reason in ITEMS:
+		if identifier == "install_pending" and not _updater("pendingVersion"):
+			continue
 		items.append(
 			{
 				"id": identifier,
-				"title": _l10n.tr(en_title, ar_title),
+				"title": _l10n.tr(en_title, ar_title).replace("&", ""),
 				"depth": depth,
 				"kind": kind,
 				"target": target,
@@ -106,6 +101,24 @@ def menu():
 	return json.dumps({"items": items})
 
 
+def _updater(function):
+	try:
+		from java import jclass
+
+		return str(getattr(jclass("org.talkingeye.nvda.Updater"), function)())
+	except Exception:
+		return ""
+
+
+def documentation_url(page):
+	"""NV Access's own copy of the documentation, translated where there is a translation."""
+	import languageHandler
+
+	base = "https://download.nvaccess.org/documentation/"
+	language = languageHandler.getLanguage() or "en"
+	return base + ("" if language.split("_")[0] == "en" else language + "/") + page
+
+
 def _addon_items():
 	try:
 		import android_menu
@@ -122,6 +135,7 @@ def about():
 
 	parts = [
 		_l10n.tr("About NVDA", "نبذة عن البرنامج"),
+		_l10n.tr("NVDA for Android: ", "NVDA لأندرويد: ") + _updater("currentVersion"),
 		_l10n.tr("NVDA version: ", "إصدار NVDA: ") + str(getattr(buildVersion, "version", "?")),
 		_l10n.tr("Python: ", "بايثون: ") + platform.python_version(),
 	]

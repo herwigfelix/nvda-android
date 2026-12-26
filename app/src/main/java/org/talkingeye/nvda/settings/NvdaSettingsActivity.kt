@@ -211,6 +211,7 @@ class NvdaSettingsActivity : AppCompatActivity() {
                 PanelKind.TOUCH -> TouchPanel.createView(this, draft)
                 PanelKind.OCR -> OcrPanel.createView(this, draft)
                 PanelKind.ANDROID -> AndroidPanel.createView(this, draft)
+                PanelKind.OPTIONS -> OptionPanel.createView(this, draft, category.id)
                 PanelKind.NONE -> null
             }
             if (panel != null) panelColumn.addView(panel, wrap())

@@ -30,30 +30,18 @@
 
     <string name="nvda_status_not_ported">Not ported yet</string>
     <string name="nvda_status_not_applicable">Not applicable</string>
-    <string name="nvda_setting_not_available_yet">Not available yet on Android</string>
     <string name="settings_search_gestures">Search gestures or actions...</string>
     <string name="settings_search_functions">Search functions...</string>
     <string name="settings_no_matches">No matching items found.</string>
 
     <string name="nvda_reason_general">Language, save configuration on exit, start/exit sounds, and logging.</string>
-    <string name="nvda_reason_braille">No braille output or braille input yet.</string>
-    <string name="nvda_reason_audio">Audio ducking, audio split, and output device selection.</string>
+    <string name="nvda_reason_braille">Not in this port yet: it needs the liblouis braille tables and a driver for every braille display.</string>
     <string name="nvda_reason_privacy_security">Not ported yet.</string>
     <string name="nvda_reason_vision">Visual highlighting and screen curtain.</string>
-    <string name="nvda_reason_magnifier">Screen magnification.</string>
-    <string name="nvda_reason_mouse">No mouse on Android.</string>
     <string name="nvda_reason_touch_interaction">Touch modes and gestures are managed under Input Gestures.</string>
-    <string name="nvda_reason_review_cursor">Text review settings.</string>
-    <string name="nvda_reason_object_presentation">Role and state announcements are built natively in Kotlin.</string>
-    <string name="nvda_reason_input_composition">Asian input composition on Windows.</string>
-    <string name="nvda_reason_browse_mode">Web browse mode.</string>
-    <string name="nvda_reason_document_formatting">Document formatting reporting.</string>
-    <string name="nvda_reason_document_navigation">Document navigation.</string>
-    <string name="nvda_reason_math">Math content reading.</string>
-    <string name="nvda_reason_addon_store">Update channel and update notifications. The store itself is openable from Add-ons Manager.</string>
-    <string name="nvda_reason_remote_access">Remote Access.</string>
+    <string name="nvda_reason_input_composition">Concerns the Asian input methods of Windows only. Android keyboards announce their suggestions themselves.</string>
+    <string name="nvda_reason_math">It needs MathCAT, which is not part of this port.</string>
     <string name="nvda_reason_windows_ocr">Windows-only feature.</string>
-    <string name="nvda_reason_advanced">Advanced experimental settings.</string>
 
     <!-- General panel -->
     <string name="nvda_general_language">Language:</string>
@@ -90,6 +78,7 @@
     <string name="nvda_touch_swipe_dir_ltr">Left-to-right (LTR)</string>
     <string name="nvda_touch_swipe_dir_rtl">Right-to-left (RTL)</string>
     <string name="nvda_touch_single_tap_nav_bar">Single-tap activation on navigation bars</string>
+    <string name="nvda_touch_bottom_action_bar">Action bar at the bottom edge (pull up from the middle for Back, Home and more)</string>
     <string name="nvda_touch_keyboard_typing_mode">On-screen keyboard typing:</string>
     <string name="nvda_touch_keyboard_typing_lift_ime">Single tap and lift (letter keys)</string>
     <string name="nvda_touch_keyboard_typing_lift_ime_all">Single tap and lift (all keyboard keys)</string>
@@ -199,4 +188,6 @@
     <string name="nvda_android_wake_battery_always">Always when screen wakes</string>
     <string name="nvda_android_wake_off">Off</string>
 
+    <string name="audio_device_speaker">Phone speaker</string>
+    <string name="audio_device_headphones">Headphones</string>
 </resources>

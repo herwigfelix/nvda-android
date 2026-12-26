@@ -18,7 +18,11 @@ internal data class GestureInfo(
 ) {
     val title: String get() = titleEn
 
-    fun title(context: Context): String = if (LocaleHelper.isArabic(context)) titleAr else titleEn
+    fun title(context: Context): String = when {
+        LocaleHelper.isArabic(context) -> titleAr
+        LocaleHelper.isGerman(context) -> GestureCatalog.titlesDe[id] ?: titleEn
+        else -> titleEn
+    }
 }
 
 internal object GestureCatalog {
@@ -43,8 +47,21 @@ internal object GestureCatalog {
         "إيماءات بصمات الإصبع",
     )
 
-    fun groups(context: Context): List<String> =
-        if (LocaleHelper.isArabic(context)) groupsAr else groupsEn
+    private val groupsDe: List<String> = listOf(
+        "1 Finger",
+        "1 Finger, hin und zurück",
+        "1 Finger, im Winkel",
+        "2 Finger",
+        "3 Finger",
+        "4 Finger",
+        "Fingerabdruck-Gesten",
+    )
+
+    fun groups(context: Context): List<String> = when {
+        LocaleHelper.isArabic(context) -> groupsAr
+        LocaleHelper.isGerman(context) -> groupsDe
+        else -> groupsEn
+    }
 
     val gestures: List<GestureInfo> = listOf(
         GestureInfo("up", "Swipe up", "التمرير للأعلى", 0, "SELECTED_SETTING_PREVIOUS_ACTION"),
@@ -76,15 +93,16 @@ internal object GestureCatalog {
         GestureInfo("2finger_swipe_right", "2-finger swipe right", "التمرير سريعًا لليسار بإصبعين", 3, "SCROLL_RIGHT"),
         GestureInfo("3finger_1tap", "3-finger single tap", "النقر باستخدام 3 أصابع", 4, "TALKBACK_BREAKOUT"),
         GestureInfo("3finger_1tap_hold", "3-finger single tap and hold", "النقر مرتين مع الاستمرار باستخدام 3 أصابع", 4, "SCREEN SEARCH"),
-        GestureInfo("3finger_2tap", "3-finger double tap", "النقر مرتين باستخدام 3 أصابع", 4, "COPY"),
+        GestureInfo("3finger_2tap", "3-finger double tap", "النقر مرتين باستخدام 3 أصابع", 4, "CYCLE_SPEECH_MODE"),
         GestureInfo("3finger_2tap_hold", "3-finger double tap and hold", "النقر مرتين بثلاث أصابع مع تثبيتها", 4, "CUT"),
-        GestureInfo("3finger_3tap", "3-finger triple tap", "النقر ثلاث مرات باستخدام 3 أصابع", 4, "PASTE"),
+        GestureInfo("3finger_3tap", "3-finger triple tap", "النقر ثلاث مرات باستخدام 3 أصابع", 4, "TOGGLE_SCREEN_CURTAIN"),
         GestureInfo("3finger_3tap_hold", "3-finger triple tap and hold", "النقر ثلاث مرات مع الاستمرار باستخدام 3 أصابع", 4, "UNASSIGNED"),
         GestureInfo("3finger_swipe_up", "3-finger swipe up", "التمرير سريعًا للأعلى باستخدام 3 أصابع", 4, "SELECT_PREVIOUS_SETTING"),
         GestureInfo("3finger_swipe_down", "3-finger swipe down", "التمرير سريعًا للأسفل باستخدام 3 أصابع", 4, "SELECT_NEXT_SETTING"),
         GestureInfo("3finger_swipe_left", "3-finger swipe left", "التمرير سريعًا لليمين باستخدام 3 أصابع", 4, "SELECT_PREVIOUS_SETTING"),
         GestureInfo("3finger_swipe_right", "3-finger swipe right", "التمرير سريعًا لليسار باستخدام 3 أصابع", 4, "SELECT_NEXT_SETTING"),
-        GestureInfo("4finger_1tap", "4-finger single tap", "النقر باستخدام 4 أصابع", 5, "PRACTICE_GESTURES"),
+        GestureInfo("4finger_1tap_top", "4-finger single tap, upper half of the screen", "النقر باستخدام 4 أصابع في النصف العلوي من الشاشة", 5, "SCROLL_TO_TOP"),
+        GestureInfo("4finger_1tap_bottom", "4-finger single tap, lower half of the screen", "النقر باستخدام 4 أصابع في النصف السفلي من الشاشة", 5, "SCROLL_TO_BOTTOM"),
         GestureInfo("4finger_2tap", "4-finger double tap", "النقر مرتين باستخدام 4 أصابع", 5, "TUTORIAL"),
         GestureInfo("4finger_2tap_hold", "4-finger double tap and hold", "النقر مرتين باستخدام 4 أصابع مع تثبيتها", 5, "ENABLE_PASS_THROUGH"),
         GestureInfo("4finger_3tap", "4-finger triple tap", "النقر ثلاث مرات باستخدام 4 أصابع", 5, "UNASSIGNED"),
@@ -96,6 +114,59 @@ internal object GestureCatalog {
         GestureInfo("fingerprint_down", "Swipe down on fingerprint sensor", "التمرير للأسفل على مستشعر بصمات الإصبع", 6, "SELECT_NEXT_SETTING"),
         GestureInfo("fingerprint_left", "Swipe left on fingerprint sensor", "التمرير لليمين على مستشعر بصمات الإصبع", 6, "UNASSIGNED"),
         GestureInfo("fingerprint_right", "Swipe right on fingerprint sensor", "التمرير لليسار على مستشعر بصمات الإصبع", 6, "UNASSIGNED"),
+    )
+
+    val titlesDe: Map<String, String> = mapOf(
+        "up" to "Nach oben wischen",
+        "down" to "Nach unten wischen",
+        "left" to "Nach links wischen",
+        "right" to "Nach rechts wischen",
+        "double_tap" to "Doppelt tippen",
+        "double_tap_hold" to "Doppelt tippen und halten",
+        "up_and_down" to "Nach oben, dann nach unten wischen",
+        "down_and_up" to "Nach unten, dann nach oben wischen",
+        "left_and_right" to "Nach links, dann nach rechts wischen",
+        "right_and_left" to "Nach rechts, dann nach links wischen",
+        "up_and_left" to "Nach oben, dann nach links wischen",
+        "up_and_right" to "Nach oben, dann nach rechts wischen",
+        "down_and_left" to "Nach unten, dann nach links wischen",
+        "down_and_right" to "Nach unten, dann nach rechts wischen",
+        "left_and_up" to "Nach links, dann nach oben wischen",
+        "left_and_down" to "Nach links, dann nach unten wischen",
+        "right_and_up" to "Nach rechts, dann nach oben wischen",
+        "right_and_down" to "Nach rechts, dann nach unten wischen",
+        "2finger_1tap" to "Mit 2 Fingern einmal tippen",
+        "2finger_2tap" to "Mit 2 Fingern doppelt tippen",
+        "2finger_2tap_hold" to "Mit 2 Fingern doppelt tippen und halten",
+        "2finger_3tap" to "Mit 2 Fingern dreimal tippen",
+        "2finger_3tap_hold" to "Mit 2 Fingern dreimal tippen und halten",
+        "2finger_swipe_up" to "Mit 2 Fingern nach oben wischen",
+        "2finger_swipe_down" to "Mit 2 Fingern nach unten wischen",
+        "2finger_swipe_left" to "Mit 2 Fingern nach links wischen",
+        "2finger_swipe_right" to "Mit 2 Fingern nach rechts wischen",
+        "3finger_1tap" to "Mit 3 Fingern einmal tippen",
+        "3finger_1tap_hold" to "Mit 3 Fingern einmal tippen und halten",
+        "3finger_2tap" to "Mit 3 Fingern doppelt tippen",
+        "3finger_2tap_hold" to "Mit 3 Fingern doppelt tippen und halten",
+        "3finger_3tap" to "Mit 3 Fingern dreimal tippen",
+        "3finger_3tap_hold" to "Mit 3 Fingern dreimal tippen und halten",
+        "3finger_swipe_up" to "Mit 3 Fingern nach oben wischen",
+        "3finger_swipe_down" to "Mit 3 Fingern nach unten wischen",
+        "3finger_swipe_left" to "Mit 3 Fingern nach links wischen",
+        "3finger_swipe_right" to "Mit 3 Fingern nach rechts wischen",
+        "4finger_1tap_top" to "Mit 4 Fingern einmal oben tippen",
+        "4finger_1tap_bottom" to "Mit 4 Fingern einmal unten tippen",
+        "4finger_2tap" to "Mit 4 Fingern doppelt tippen",
+        "4finger_2tap_hold" to "Mit 4 Fingern doppelt tippen und halten",
+        "4finger_3tap" to "Mit 4 Fingern dreimal tippen",
+        "4finger_swipe_up" to "Mit 4 Fingern nach oben wischen",
+        "4finger_swipe_down" to "Mit 4 Fingern nach unten wischen",
+        "4finger_swipe_left" to "Mit 4 Fingern nach links wischen",
+        "4finger_swipe_right" to "Mit 4 Fingern nach rechts wischen",
+        "fingerprint_up" to "Auf dem Fingerabdrucksensor nach oben wischen",
+        "fingerprint_down" to "Auf dem Fingerabdrucksensor nach unten wischen",
+        "fingerprint_left" to "Auf dem Fingerabdrucksensor nach links wischen",
+        "fingerprint_right" to "Auf dem Fingerabdrucksensor nach rechts wischen",
     )
 
     val gestureById: Map<String, GestureInfo> = gestures.associateBy { it.id }

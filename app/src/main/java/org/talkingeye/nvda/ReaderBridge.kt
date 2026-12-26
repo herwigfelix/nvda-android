@@ -31,4 +31,26 @@ object ReaderBridge {
      */
     @JvmStatic
     fun reviewContent(): String = service?.reviewContentJson() ?: "[]"
+
+    /** Where the review cursor has to go because the focus, the caret or the mouse moved. */
+    @JvmStatic
+    fun reviewAnchor(): String = service?.reviewAnchorJson() ?: "{}"
+
+    // For Remote Access (android_remote.py).
+
+    @JvmStatic
+    fun remoteKey(code: Int, pressed: Boolean) {
+        service?.onRemoteKey(code, pressed)
+    }
+
+    @JvmStatic
+    fun setRemoteControl(on: Boolean) {
+        service?.remoteControl = on
+    }
+
+    @JvmStatic
+    fun clipboard(): String = service?.clipboardText().orEmpty()
+
+    @JvmStatic
+    fun setClipboard(text: String): Boolean = service?.setClipboardText(text) ?: false
 }

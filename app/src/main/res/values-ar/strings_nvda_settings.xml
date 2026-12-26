@@ -46,31 +46,19 @@
     <!-- Status wording from the spec: «لم يُنقل بعد» / «لا ينطبق». -->
     <string name="nvda_status_not_ported">لم يُنقل بعد</string>
     <string name="nvda_status_not_applicable">لا ينطبق</string>
-    <string name="nvda_setting_not_available_yet">غير متاح بعد على أندرويد</string>
     <string name="settings_search_gestures">ابحث عن إيماءة أو وظيفة...</string>
     <string name="settings_search_functions">ابحث عن وظيفة...</string>
     <string name="settings_no_matches">لم يتم العثور على نتائج مطابقة.</string>
 
     <!-- Reasons, verbatim from the spec. -->
     <string name="nvda_reason_general">اللغة، حفظ الإعدادات عند الخروج، فحص التحديثات.</string>
-    <string name="nvda_reason_braille">لا إخراج برايل ولا إدخال برايل.</string>
-    <string name="nvda_reason_audio">خفض أصوات التطبيقات، تقسيم الصوت، جهاز الخروج.</string>
+    <string name="nvda_reason_braille">غير متاح بعد: يحتاج إلى جداول برايل liblouis وإلى برنامج تشغيل لكل سطر برايل.</string>
     <string name="nvda_reason_privacy_security">لم يُنقل بعد.</string>
     <string name="nvda_reason_vision">التمييز البصري وستارة الشاشة.</string>
-    <string name="nvda_reason_magnifier">التكبير.</string>
-    <string name="nvda_reason_mouse">لا فأرة في أندرويد.</string>
     <string name="nvda_reason_touch_interaction">أوضاع اللمس الأربعة في NVDA.</string>
-    <string name="nvda_reason_review_cursor">مؤشر الاستعراض نفسه غير موجود.</string>
-    <string name="nvda_reason_object_presentation">ما ينطقه المنفذ عن الأدوار والحالات يُبنى في Kotlin لا في إعدادات NVDA.</string>
-    <string name="nvda_reason_input_composition">خاص بكتابة الأحرف الآسيوية.</string>
-    <string name="nvda_reason_browse_mode">نمط التصفح والتنقل في الويب.</string>
-    <string name="nvda_reason_document_formatting">لم يُنقل بعد.</string>
-    <string name="nvda_reason_document_navigation">لم يُنقل بعد.</string>
-    <string name="nvda_reason_math">قراءة المحتوى الرياضي.</string>
-    <string name="nvda_reason_addon_store">لم يُنقل بعد: هذه إعدادات قناة التحديث وإشعارات التحديث في NVDA. المتجر نفسه يعمل ويُفتح من مدير الإضافات.</string>
-    <string name="nvda_reason_remote_access">التحكم عن بُعد.</string>
+    <string name="nvda_reason_input_composition">يخص طرق الإدخال الآسيوية في Windows فقط.</string>
+    <string name="nvda_reason_math">يحتاج إلى MathCAT وهو ليس جزءًا من هذا الإصدار بعد.</string>
     <string name="nvda_reason_windows_ocr">خاص بويندوز.</string>
-    <string name="nvda_reason_advanced">لم يُنقل بعد.</string>
 
     <string name="nvda_general_language">اللغة:</string>
     <string name="nvda_general_language_en">الإنجليزية (English)</string>
@@ -106,6 +94,7 @@
     <string name="nvda_touch_swipe_dir_ltr">من اليسار إلى اليمين (LTR)</string>
     <string name="nvda_touch_swipe_dir_rtl">من اليمين إلى اليسار (RTL)</string>
     <string name="nvda_touch_single_tap_nav_bar">التفعيل بنقرة واحدة على أزرار شريط التنقل</string>
+    <string name="nvda_touch_bottom_action_bar">شريط الإجراءات عند الحافة السفلية (اسحب من المنتصف للأعلى للرجوع والشاشة الرئيسية وغيرهما)</string>
     <string name="nvda_touch_keyboard_typing_mode">طريقة الكتابة على لوحة المفاتيح:</string>
     <string name="nvda_touch_keyboard_typing_lift_ime">اللمس والرفع بنقرة واحدة (مفاتيح الأحرف)</string>
     <string name="nvda_touch_keyboard_typing_lift_ime_all">اللمس والرفع بنقرة واحدة (جميع مفاتيح اللوحة)</string>
@@ -231,4 +220,6 @@
     <string name="nvda_android_wake_battery_always">دائماً عند إيقاظ الشاشة</string>
     <string name="nvda_android_wake_off">إيقاف</string>
 
+    <string name="audio_device_speaker">مكبر صوت الهاتف</string>
+    <string name="audio_device_headphones">سماعات الرأس</string>
 </resources>

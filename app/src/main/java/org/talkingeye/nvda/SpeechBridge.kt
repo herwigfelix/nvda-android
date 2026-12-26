@@ -35,6 +35,11 @@ object SpeechBridge {
     }
 
     @JvmStatic
+    fun pause(paused: Boolean) {
+        controller?.pause(paused)
+    }
+
+    @JvmStatic
     fun stop() {
         controller?.stop()
     }
